@@ -6,9 +6,10 @@
  * request, then reused unchanged when building the on-chain transaction -
  * so the backend can match the two up without re-deriving anything.
  *
- * TODO: coordinate this exact format with billsteady-backend's README once
- * it exists - this is a reasonable default (not a confirmed cross-repo
- * contract), flagged for reconciliation.
+ * Confirmed matching billsteady-backend's payment_orders.order_ref (32
+ * bytes, UNIQUE) and billsteady-contracts' router pay()'s order_ref:
+ * BytesN<32> - reconciled directly against both repos' real code, not
+ * just their docs, on 2026-11-10.
  */
 
 const BYTE_LENGTH = 32;

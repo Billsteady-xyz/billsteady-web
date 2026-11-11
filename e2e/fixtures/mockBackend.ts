@@ -26,7 +26,7 @@ export async function mockCommonBackend(page: Page, opts: { walletAddress: strin
     };
   }, opts.walletAddress);
 
-  await page.route("**/auth*", async (route) => {
+  await page.route("**/sep10-auth*", async (route) => {
     const request = route.request();
     if (request.method() === "GET") {
       const url = new URL(request.url());

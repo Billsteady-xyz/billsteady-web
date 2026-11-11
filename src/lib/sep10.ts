@@ -3,11 +3,14 @@ import { stellarConfig } from "./stellar";
 
 /**
  * SEP-10 Web Authentication, client side (https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md).
- * The matching server side is built in billsteady-backend, in parallel with
- * this fork - the exact endpoint path below is a reasonable default
- * (REST-ish, "<api base>/auth" for both the GET challenge and POST token
- * exchange), not a confirmed cross-repo contract. Reconcile against that
- * repo's README once it exists.
+ * The matching server side is billsteady-backend's supabase/functions/sep10-auth,
+ * a Supabase Edge Function - deployed at
+ * "<project>.supabase.co/functions/v1/sep10-auth", NOT a generic "/auth"
+ * path. Checked directly against that repo's actual function directory
+ * name and supabase/config.toml, not assumed - an earlier version of this
+ * file called "${API_BASE}/auth", which would have 404'd against any real
+ * deployment. VITE_API_BASE_URL should be set to
+ * "https://<project-ref>.supabase.co/functions/v1" (no trailing slash).
  *
  * TODO: this app pins the expected server signing key via
  * VITE_SEP10_SERVER_SIGNING_KEY rather than fetching it from a
@@ -39,7 +42,7 @@ export async function requestChallenge(account: string): Promise<ChallengeRespon
   // explicit base to not crash in that default configuration - caught by
   // actually running this flow end to end, not by any unit test (which
   // mocked requestChallenge entirely rather than exercising this line).
-  const url = new URL(`${API_BASE}/auth`, window.location.origin);
+  const url = new URL(`${API_BASE}/sep10-auth`, window.location.origin);
   url.searchParams.set("account", account);
   url.searchParams.set("home_domain", HOME_DOMAIN);
 
@@ -106,7 +109,7 @@ export function validateChallenge(xdr: string, account: string, networkPassphras
 }
 
 export async function submitSignedChallenge(signedXdr: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/auth`, {
+  const res = await fetch(`${API_BASE}/sep10-auth`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transaction: signedXdr }),

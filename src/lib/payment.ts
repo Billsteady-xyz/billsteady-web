@@ -6,9 +6,10 @@ import { ROUTER_CONTRACT_ID, stellarConfig } from "./stellar";
  * biller_id, order_ref) - a single atomic call that moves funds straight
  * from the payer's own account to the biller's registered settlement
  * address, never through contract-held custody. See that repo's
- * router/README.md for the authoritative interface; ROUTER_CONTRACT_ID is a
- * placeholder (VITE_ROUTER_CONTRACT_ID) until that repo publishes a real
- * deployed testnet ID.
+ * router/README.md for the authoritative interface. ROUTER_CONTRACT_ID
+ * (lib/stellar.ts) defaults to the real, verified testnet deployment;
+ * VITE_ROUTER_CONTRACT_ID overrides it for a different deployment
+ * (mainnet, once one exists - there's no mainnet default, see stellar.ts).
  */
 
 interface BillPaymentRouterContract {

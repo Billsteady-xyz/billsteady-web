@@ -156,7 +156,7 @@ test("a SEP-10 challenge that fails real validation is shown as an error, not a 
   // it for a genuine reason, and the fix is what turns that rejection into
   // a visible message instead of a silent stuck screen.
   await mockCommonBackend(page, { walletAddress: WALLET_ADDRESS });
-  await page.route("**/auth*", async (route) => {
+  await page.route("**/sep10-auth*", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({
       status: 200,
