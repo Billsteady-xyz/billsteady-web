@@ -4,7 +4,7 @@ import { buildSep10Challenge } from "./sep10Challenge";
 /**
  * Registers the backend/network mocks every test needs regardless of what
  * it's specifically testing: wallet-connect init script, SEP-10 challenge +
- * token exchange, Horizon account balances, and the CoinGecko rate lookup.
+ * token exchange, the biller catalogue, and Horizon account balances.
  * Bill-verification and payment-order mocks are deliberately NOT included
  * here - those vary per test (success vs. failure paths) and are set up
  * in each test itself, closer to what it's actually asserting.
@@ -73,11 +73,31 @@ export async function mockCommonBackend(page: Page, opts: { walletAddress: strin
     });
   });
 
-  await page.route("https://api.coingecko.com/**", async (route) => {
+  // The catalogue is server-owned now (backend's public.billers), so the UI
+  // no longer hardcodes biller ids. These are the same real VTpass
+  // serviceIDs the backend seeds; customerRefLabel drives the input label.
+  await page.route("**/billers", async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ stellar: { ngn: 850.5 }, "usd-coin": { ngn: 1550.25 } }),
+      body: JSON.stringify([
+        {
+          serviceId: "ikeja-electric",
+          onchainBillerId: "ikeja_electric",
+          category: "electricity",
+          displayName: "Ikeja Electric (DisCo)",
+          customerRefLabel: "Meter number",
+          demoAmountKobo: 500000,
+        },
+        {
+          serviceId: "mtn",
+          onchainBillerId: "mtn",
+          category: "airtime",
+          displayName: "MTN airtime",
+          customerRefLabel: "Phone number",
+          demoAmountKobo: 100000,
+        },
+      ]),
     });
   });
 }

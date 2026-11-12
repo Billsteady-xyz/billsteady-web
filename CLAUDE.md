@@ -41,7 +41,7 @@ amber accent, warm cream background, large radii, soft colored shadows.
 ## Stack
 - React + Vite + TypeScript PWA, Tailwind v3
 - `@stellar/stellar-sdk`, Stellar Wallets Kit (JSR, mapped via `.npmrc`)
-- Vitest for unit tests; Playwright for E2E (`e2e/pay-bill.spec.ts`, 4 tests,
+- Vitest for unit tests; Playwright for E2E (`e2e/pay-bill.spec.ts`, 7 tests,
   see README's "End-to-end tests" section for what's real vs. mocked)
 
 ## Commands
@@ -62,16 +62,24 @@ amber accent, warm cream background, large radii, soft colored shadows.
 - Plan first, write a failing test, implement, run typecheck + tests, show output, commit.
 
 ## Current phase
-Rebuilt for the pivot. Builds against a specified interface for
-billsteady-backend and billsteady-contracts, both built in parallel — see
-README.md's "Not verified" section for exactly what's a placeholder
-pending those repos, and reconcile before trusting any of it end to end.
+Reconciled against the real backend and contract interfaces (2026-11-12).
+The backend owns the quote (rate, stroops, order_ref, expiry) and the
+client signs exactly those values; `POST /payment-orders` no longer accepts
+a client-generated `orderRefHex`. Settlement states are surfaced honestly
+(`paid` vs. "payment received, refund owed" vs. unconfirmed), and a biller
+with no verified amount asks the payer for one.
 
-A real E2E suite now exists (`pnpm test:e2e`, 4/4 passing) and caught two
-real bugs along the way: `sep10.ts`'s `requestChallenge` crashed on the
-default empty `VITE_API_BASE_URL` (`new URL()` with no base), and nothing
-caught a SEP-10 failure after a successful wallet connect, leaving users
-stuck with no visible error. Both fixed — see README.md for detail. This
-is the concrete lesson: unit tests mocked every one of these functions, so
-none of them ever caught either bug. Don't treat "unit tests pass" as
-"the flow works" for anything that chains multiple async steps together.
+Still blocked on infrastructure and business work, not code in this repo:
+a deployed Supabase project, a VTpass account, a licensed
+partner/merchant-of-record, a legal opinion, a contract audit, and a
+mainnet router. See README.md's "Not verified" and "Why this is not ready
+for real users yet" sections before claiming live readiness.
+
+A real E2E suite exists (`pnpm test:e2e`, 7/7 passing) and caught two real
+bugs along the way: `sep10.ts`'s `requestChallenge` crashed on the default
+empty `VITE_API_BASE_URL` (`new URL()` with no base), and nothing caught a
+SEP-10 failure after a successful wallet connect, leaving users stuck with
+no visible error. Both fixed — see README.md for detail. This is the
+concrete lesson: unit tests mocked every one of these functions, so none of
+them ever caught either bug. Don't treat "unit tests pass" as "the flow
+works" for anything that chains multiple async steps together.

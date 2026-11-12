@@ -5,7 +5,7 @@ straight from your Stellar wallet, in XLM or USDC. Non-custodial, always —
 BillSteady never holds your funds; every payment is signed by your own
 wallet and moves directly to the biller.
 
-## Status (as of 2026-11-08)
+## Status (as of 2026-11-12)
 
 This repo pivoted from a naira-only "no crypto" bill planner to this
 non-custodial Stellar/stablecoin bill-pay app — see CLAUDE.md for the full
@@ -15,16 +15,25 @@ reasoning. The old planner UI (PlannerScreen/BillsScreen/AskForTimeScreen,
 **Built:**
 - Wallet connect via Stellar Wallets Kit (Freighter, Lobstr, xBull, Albedo,
   Rabet — hand-picked, not the kit's full default set; see `src/lib/wallet.ts`
-  for why) and SEP-10 Web Authentication (client side) against a backend
-  that's being built in parallel.
+  for why) and SEP-10 Web Authentication (client side) against
+  `billsteady-backend`'s `sep10-auth` function.
 - Three screens: **Wallet** (real XLM/USDC balances via Horizon), **Pay a
-  bill** (verify → see the naira amount and live XLM/USDC equivalent → sign
-  & pay, invoking `billsteady-contracts`' `BillPaymentRouter.pay()`),
-  **History** (past payments).
-- Live, working XLM/USDC → NGN rates from CoinGecko's free public API
-  (verified reachable, not a placeholder).
+  bill** (server-driven biller catalogue → verify → server quote → sign &
+  pay, invoking `billsteady-contracts`' `BillPaymentRouter.pay()`),
+  **History** (past payments, including the "refund due" state).
+- The backend owns the quote. `POST /payment-orders` sends only the bill,
+  the signed-in wallet and an idempotency key; the response supplies the
+  naira amount, the NGN/asset rate, the exact stroop amount, the 32-byte
+  `order_ref` and its expiry. The browser never invents a rate, an amount
+  or an `order_ref` (that used to be client-side; it is not any more).
+- A biller whose amount cannot be verified (prepaid electricity) asks the
+  payer for a naira amount instead of failing or guessing one.
+- Settlement is reported honestly: `paid` means the biller was paid;
+  `failed` means the on-chain payment landed but delivery did not, shown as
+  "Payment received" plus "a refund is owed", never "Paid". An `unconfirmed`
+  result keeps the tx hash and tells the user not to pay twice.
 - Code-split so the initial bundle (before connecting a wallet) stays
-  **49.21KB gzip** — under this product's 200KB first-load budget. The
+  **~49KB gzip** — under this product's 200KB first-load budget. The
   heavy pieces (`@stellar/stellar-sdk`, the wallet connector SDKs) only
   load once the user taps "Connect wallet," not before. This needed real
   restructuring, not just hoping Vite would tree-shake it away — see
@@ -32,8 +41,12 @@ reasoning. The old planner UI (PlannerScreen/BillsScreen/AskForTimeScreen,
   dynamic-imported kit.
 
 **Genuinely verified:** 23/23 Vitest tests, clean typecheck/lint, clean
-production build, 4/4 Playwright E2E tests (see "End-to-end tests" below),
+production build, 7/7 Playwright E2E tests (see "End-to-end tests" below),
 smoke-tested (`vite preview` + curl) that the built app serves correctly.
+The API client, request payloads, response types and UI status handling are
+reconciled against `billsteady-backend`'s `README.md` and its
+`supabase/functions/_shared/api-handler.ts`, and `pay()` against
+`billsteady-contracts`' `router/` interface — not inferred from docs alone.
 
 **Two real bugs were found and fixed while building the E2E suite — not
 hypothetical, both would have shipped silently:**
@@ -62,27 +75,38 @@ top of `e2e/pay-bill.spec.ts`.
   Freighter/Lobstr/etc. The E2E suite proves the UI's state machine and
   API-calling logic work correctly through a test-only mock seam (see
   below) — it does not prove a real wallet extension behaves the same way.
-- The backend this app talks to (`billsteady-backend`) and the contract it
-  calls (`billsteady-contracts`' `router/`) were being built in parallel by
-  separate work and may not exist yet, or may not exactly match the
-  interface assumed here. Placeholders, clearly marked `TODO`, pending
-  reconciliation:
-  - `VITE_API_BASE_URL`, and the endpoint paths in `src/lib/api.ts`
-    (`/auth`, `/bills/verify`, `/payment-orders`, …) — reasonable
-    REST-ish defaults, not a confirmed contract.
-  - `VITE_ROUTER_CONTRACT_ID`, `VITE_USDC_ISSUER` — empty until
-    `billsteady-contracts/router/README.md` publishes real addresses.
-  - `order_ref` format (`src/lib/orderRef.ts`): 32 random bytes, generated
-    client-side, sent to the backend with the quote, hex-encoded for
-    transport. A reasonable default, not confirmed against the backend.
-  - `VITE_SEP10_SERVER_SIGNING_KEY`: this app pins the expected server
-    signing key via env var rather than fetching it from a
-    `<home-domain>/.well-known/stellar.toml` (which the full SEP-10 spec
-    describes) — a deliberate simplification for a backend that's a
-    Supabase Edge Function, not a domain hosting its own stellar.toml. The
-    actual security-relevant check (verifying the challenge's signature
-    against a known, trusted key before signing anything) still happens;
-    it's just sourced from config instead of a TOML fetch.
+- The API contract is reconciled against `billsteady-backend`'s source,
+  but it has not been exercised against a **deployed** Supabase project
+  (no provisioned project, no `supabase start` on this machine). That
+  leaves these specifically unproven:
+  - live PostgREST query/filter syntax behind `supabase-db.ts`;
+  - Supabase's acceptance of the self-issued SEP-10 JWT at the Edge
+    Function gateway;
+  - real VTpass verification responses (no sandbox account yet).
+- `VITE_ROUTER_CONTRACT_ID` and `VITE_USDC_ISSUER` have verified testnet
+  defaults in `src/lib/stellar.ts`; there is deliberately no mainnet
+  router default because no mainnet deployment exists yet.
+- `VITE_SEP10_SERVER_SIGNING_KEY`: this app pins the expected server
+  signing key via env var rather than fetching it from a
+  `<home-domain>/.well-known/stellar.toml` (which the full SEP-10 spec
+  describes) — a deliberate simplification for a backend that's a
+  Supabase Edge Function, not a domain hosting its own stellar.toml. The
+  actual security-relevant check (verifying the challenge's signature
+  against a known, trusted key before signing anything) still happens;
+  it's just sourced from config instead of a TOML fetch.
+- The backend currently settles **no** bill in non-demo mode: the on-chain
+  payment is verified and recorded, but there is no VTpass `/pay` call
+  yet, so the order is marked `failed` and a refund is owed. The UI says
+  this. Do not read "pay flow works" as "users can pay real bills yet".
+
+## Why this is not ready for real users yet
+
+The app itself is shippable; the surrounding business and infrastructure
+are not. Real launch requires: a provisioned Supabase project and deployed
+Edge Functions, a VTpass (or equivalent) production/sandbox account, a
+licensed partner or merchant-of-record, a legal opinion on the
+stablecoin-to-naira flow, an external smart-contract audit, and a mainnet
+router deployment. None of those are code changes in this repo.
 
 ## Related repos
 
@@ -103,9 +127,12 @@ pnpm build      # production build
 
 ## End-to-end tests
 
-`pnpm test:e2e` runs 4 real Playwright tests against a built + previewed
-app: the full connect → balances → pick a bill → verify → confirm → sign &
-pay → history flow, a bill-verification failure, a wallet-connect failure,
+`pnpm test:e2e` runs 7 real Playwright tests against a built + previewed
+app: the full connect → balances → pick a bill → verify → server quote →
+sign & pay → history flow; the amount-required path for a biller that
+cannot price at verification; a recorded settlement failure (asserting the
+UI says "Payment received"/refund owed and never "Paid"); a bill-verification
+failure; a retryable biller-catalogue failure; a wallet-connect failure;
 and a SEP-10 challenge that fails real validation — each asserting the UI
 shows something honest and that no uncaught page error occurred (see the
 two bugs above, both caught exactly this way).
@@ -130,11 +157,12 @@ backend in this environment:
   (see that repo). It still calls the real `signTransaction` callback, so
   the UI → wallet wiring is genuinely exercised.
 - **Mocked via network interception**: the backend API
-  (`src/lib/api.ts`'s endpoints), Horizon account balances, and
-  CoinGecko's rate lookup are all mocked with `page.route`, since the real
-  services either don't exist yet (`billsteady-backend` isn't deployed)
-  or would make the suite flaky/slow for no good reason (CoinGecko,
-  Horizon).
+  (`src/lib/api.ts`'s endpoints — biller catalogue, bill verification,
+  quotes, settlement, history) and Horizon account balances are mocked with
+  `page.route`, since `billsteady-backend` is not deployed anywhere yet.
+  The mocks return the exact shapes the backend's handler produces, and the
+  suite asserts the request payloads too (no client `orderRefHex`; the
+  quote's stroop amount and on-chain biller id reach `pay()` unchanged).
 
 **What this does not prove**: that a real wallet browser extension, the
 real deployed `billsteady-backend`, or the real `billsteady-contracts`

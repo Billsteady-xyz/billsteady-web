@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchPaymentHistory, type PaymentOrder } from "../lib/api";
+import { type PaymentOrder, fetchPaymentHistory, formatAssetAmount } from "../lib/api";
 import { formatKobo } from "../lib/format";
 
 const STATUS_LABEL: Record<PaymentOrder["status"], string> = {
@@ -7,7 +7,7 @@ const STATUS_LABEL: Record<PaymentOrder["status"], string> = {
   funded: "Confirmed on-chain",
   paying: "Paying biller",
   paid: "Paid",
-  failed: "Failed",
+  failed: "Failed — refund due",
   refunded: "Refunded",
 };
 
@@ -48,12 +48,18 @@ export function HistoryScreen({ token }: { token: string }) {
   return (
     <div className="space-y-2 p-4">
       {orders.map((order) => (
-        <div key={order.id} className="card flex items-center justify-between">
-          <div>
-            <p className="text-sm font-semibold text-stone-800">{order.billerName}</p>
+        <div key={order.id} className="card flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-stone-800">{order.billerName}</p>
             <p className="text-xs text-stone-500">{STATUS_LABEL[order.status]}</p>
+            {order.status === "failed" && order.failureReason && (
+              <p className="mt-1 text-xs text-red-600">{order.failureReason}</p>
+            )}
           </div>
-          <p className="text-sm font-bold tabular-nums text-stone-900">{formatKobo(order.amountKobo)}</p>
+          <div className="flex-none text-right">
+            <p className="text-sm font-bold tabular-nums text-stone-900">{formatKobo(order.amountKobo)}</p>
+            <p className="text-xs text-stone-500">{formatAssetAmount(order)}</p>
+          </div>
         </div>
       ))}
     </div>

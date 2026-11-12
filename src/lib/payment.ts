@@ -23,7 +23,8 @@ export async function payBill(opts: {
   payerAddress: string;
   tokenContractId: string;
   amount: bigint;
-  billerId: string;
+  /** The Soroban Symbol from the Backend's quote, NOT the VTpass service id. */
+  onchainBillerId: string;
   orderRef: Uint8Array;
   signTransaction: contract.ClientOptions["signTransaction"];
 }): Promise<{ hash: string }> {
@@ -47,7 +48,7 @@ export async function payBill(opts: {
     payer: opts.payerAddress,
     token: opts.tokenContractId,
     amount: opts.amount,
-    biller_id: opts.billerId,
+    biller_id: opts.onchainBillerId,
     order_ref: Buffer.from(opts.orderRef),
   });
 
@@ -69,11 +70,18 @@ export async function payBill(opts: {
  */
 async function mockPayBill(opts: {
   payerAddress: string;
+  amount: bigint;
+  onchainBillerId: string;
   orderRef: Uint8Array;
   signTransaction: contract.ClientOptions["signTransaction"];
 }): Promise<{ hash: string }> {
   const cfg = (globalThis as unknown as { __E2E__?: Record<string, string> }).__E2E__ ?? {};
   if (cfg.payError) throw new Error(cfg.payError);
+  // Record what the screen actually asked the contract to do, so E2E can
+  // assert it used the server's quote (on-chain id + exact stroops), not a
+  // client-recomputed amount.
+  cfg.lastPaymentAmount = opts.amount.toString();
+  cfg.lastPaymentBillerId = opts.onchainBillerId;
 
   // Exercise the real wallet-signing wiring even though the "transaction"
   // here is a placeholder, not a real Soroban envelope - proves PayBillScreen

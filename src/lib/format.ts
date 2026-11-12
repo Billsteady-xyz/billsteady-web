@@ -20,3 +20,18 @@ export function koboToInputValue(amountKobo: number | undefined): string {
   if (!amountKobo) return "";
   return String(Math.round(amountKobo) / 100);
 }
+
+/**
+ * Stellar 7-decimal base units (stroops) as a plain decimal string.
+ * Integer-only: the backend deliberately sends `assetAmountStroops` as a
+ * string so it never passes through a lossy JS number, and display code
+ * must not undo that by converting to Number.
+ */
+export function formatStroops(stroops: string | bigint): string {
+  const value = typeof stroops === "bigint" ? stroops : BigInt(stroops);
+  if (value < 0n) throw new Error("stroops cannot be negative");
+
+  const whole = value / 10_000_000n;
+  const fraction = (value % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : `${whole}`;
+}

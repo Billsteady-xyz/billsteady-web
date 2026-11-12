@@ -1,19 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { generateOrderRef, orderRefFromHex, orderRefToHex } from "./orderRef";
+import { orderRefFromHex, orderRefToHex } from "./orderRef";
 
 describe("orderRef", () => {
-  it("generates 32 bytes", () => {
-    expect(generateOrderRef().length).toBe(32);
-  });
-
-  it("generates different values each call", () => {
-    const a = orderRefToHex(generateOrderRef());
-    const b = orderRefToHex(generateOrderRef());
-    expect(a).not.toBe(b);
-  });
-
   it("hex round-trips exactly", () => {
-    const original = generateOrderRef();
+    const original = new Uint8Array(32).fill(0x2a);
     const hex = orderRefToHex(original);
     expect(hex).toHaveLength(64);
     expect(orderRefFromHex(hex)).toEqual(original);
@@ -21,6 +11,10 @@ describe("orderRef", () => {
 
   it("rejects a hex string of the wrong length", () => {
     expect(() => orderRefFromHex("abcd")).toThrow(/64/);
+  });
+
+  it("rejects non-hex characters, not just the wrong length", () => {
+    expect(() => orderRefFromHex("zz".repeat(32))).toThrow(/hex characters/);
   });
 
   it("rejects a byte array of the wrong length when converting to hex", () => {

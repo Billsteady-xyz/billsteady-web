@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatKobo, koboToInputValue, nairaInputToKobo } from "./format";
+import { formatKobo, formatStroops, koboToInputValue, nairaInputToKobo } from "./format";
 
 describe("formatKobo", () => {
   it("formats a whole-naira amount with the naira symbol and thousands separators", () => {
@@ -29,6 +29,26 @@ describe("nairaInputToKobo", () => {
     expect(nairaInputToKobo("0")).toBe(0);
     expect(nairaInputToKobo("-500")).toBe(0);
     expect(nairaInputToKobo("abc")).toBe(0);
+  });
+});
+
+describe("formatStroops", () => {
+  it("renders a fractional asset amount without float rounding", () => {
+    expect(formatStroops("123333334")).toBe("12.3333334");
+  });
+
+  it("trims trailing zeroes and whole amounts", () => {
+    expect(formatStroops("10000000")).toBe("1");
+    expect(formatStroops("15000000")).toBe("1.5");
+  });
+
+  it("renders the smallest unit", () => {
+    expect(formatStroops("1")).toBe("0.0000001");
+  });
+
+  it("accepts a bigint and rejects negative values", () => {
+    expect(formatStroops(123333334n)).toBe("12.3333334");
+    expect(() => formatStroops("-1")).toThrow(/negative/);
   });
 });
 
