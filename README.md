@@ -40,7 +40,7 @@ reasoning. The old planner UI (PlannerScreen/BillsScreen/AskForTimeScreen,
   `src/App.tsx`'s `lazy()` screen imports and `src/lib/wallet.ts`'s
   dynamic-imported kit.
 
-**Genuinely verified:** 23/23 Vitest tests, clean typecheck/lint, clean
+**Genuinely verified:** 19/19 Vitest tests, clean typecheck/lint, clean
 production build, 7/7 Playwright E2E tests (see "End-to-end tests" below),
 smoke-tested (`vite preview` + curl) that the built app serves correctly.
 The API client, request payloads, response types and UI status handling are

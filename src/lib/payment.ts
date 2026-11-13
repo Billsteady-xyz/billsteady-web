@@ -1,4 +1,4 @@
-import { Address, contract, nativeToScVal } from "@stellar/stellar-sdk";
+import { contract } from "@stellar/stellar-sdk";
 import { ROUTER_CONTRACT_ID, stellarConfig } from "./stellar";
 
 /**
@@ -29,7 +29,7 @@ export async function payBill(opts: {
   signTransaction: contract.ClientOptions["signTransaction"];
 }): Promise<{ hash: string }> {
   if (import.meta.env.VITE_E2E_MOCK === "true") {
-    return mockPayBill(opts);
+    return mockPayBill({ ...opts, signTransaction: toMockSigner(opts.signTransaction) });
   }
 
   if (!ROUTER_CONTRACT_ID) {
@@ -68,12 +68,34 @@ export async function payBill(opts: {
  * calls the real signTransaction callback, so the UI -> wallet wiring
  * itself is genuinely exercised, not skipped.
  */
+/**
+ * The E2E mock needs one plain `xdr -> signedTxXdr` callback. The SDK's
+ * `ClientOptions["signTransaction"]` may also be a `Signer` object, so
+ * narrow it explicitly here rather than double-casting through `unknown`
+ * (which would silently keep compiling if the real shape changed).
+ */
+type MockSignTransaction = (xdr: string) => Promise<{ signedTxXdr: string }>;
+
+function toMockSigner(signTransaction: contract.ClientOptions["signTransaction"]): MockSignTransaction {
+  if (typeof signTransaction === "function") {
+    return (xdr) => signTransaction(xdr);
+  }
+  if (typeof signTransaction === "object" && signTransaction !== null && "signTransaction" in signTransaction) {
+    // A `Signer` (or a SEP-43 wallet object): the SDK accepts it, but the
+    // mock needs the bare callback. Narrow on the property, not a blind
+    // double-cast, so a future shape change is a compile error.
+    const signer = signTransaction as { signTransaction: MockSignTransaction };
+    return (xdr) => signer.signTransaction(xdr);
+  }
+  throw new Error("mockPayBill requires a signTransaction callback or Signer");
+}
+
 async function mockPayBill(opts: {
   payerAddress: string;
   amount: bigint;
   onchainBillerId: string;
   orderRef: Uint8Array;
-  signTransaction: contract.ClientOptions["signTransaction"];
+  signTransaction: MockSignTransaction;
 }): Promise<{ hash: string }> {
   const cfg = (globalThis as unknown as { __E2E__?: Record<string, string> }).__E2E__ ?? {};
   if (cfg.payError) throw new Error(cfg.payError);
@@ -85,26 +107,11 @@ async function mockPayBill(opts: {
 
   // Exercise the real wallet-signing wiring even though the "transaction"
   // here is a placeholder, not a real Soroban envelope - proves PayBillScreen
-  // wires opts.signTransaction through correctly. Cast: the real
-  // contract.ClientOptions["signTransaction"] type takes an options bag the
-  // SDK always supplies internally; this mock only needs the one-argument
-  // shape PayBillScreen actually constructs (`async (xdr) => ({ signedTxXdr:
-  // await sign(xdr) })`).
-  await (opts.signTransaction as unknown as (xdr: string) => Promise<{ signedTxXdr: string }>)(
-    "e2e-mock-unsigned-xdr",
-  );
+  // wires opts.signTransaction through correctly.
+  await opts.signTransaction("e2e-mock-unsigned-xdr");
 
   const orderRefHex = Array.from(opts.orderRef)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
   return { hash: cfg.payTxHash ?? `e2e-mock-tx-${orderRefHex.slice(0, 16)}` };
 }
-
-/** XLM amount (as a decimal string, e.g. "12.3456789") -> stroops (i128), Stellar's 7-decimal base unit. */
-export function toStroops(decimalAmount: string): bigint {
-  const [whole, frac = ""] = decimalAmount.split(".");
-  const paddedFrac = (frac + "0000000").slice(0, 7);
-  return BigInt(whole) * 10_000_000n + BigInt(paddedFrac || "0");
-}
-
-export { Address, nativeToScVal };

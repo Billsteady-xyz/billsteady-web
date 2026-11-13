@@ -47,6 +47,11 @@ export function PayBillScreen({
   // One key per payment attempt. Retrying after a lost response must return
   // the same quote/order, not create a second one.
   const idempotencyKey = useRef(crypto.randomUUID());
+  // Guard against a second `handlePay` from a double-tap or a duplicated
+  // click event before React has re-rendered the paying screen. A ref, not
+  // state, because the guard must be visible synchronously within the same
+  // event loop turn.
+  const payingRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -127,7 +132,7 @@ export function PayBillScreen({
   }
 
   async function handlePay() {
-    if (!quote) return;
+    if (!quote || payingRef.current) return;
 
     if (Date.parse(quote.expiresAt) <= Date.now()) {
       setErrorMessage("This price expired. Get a new price before paying.");
@@ -135,6 +140,7 @@ export function PayBillScreen({
       return;
     }
 
+    payingRef.current = true;
     setStep("paying");
     setErrorMessage(null);
 
@@ -156,6 +162,7 @@ export function PayBillScreen({
     } catch (err) {
       // Signing/confirmation failed before a transaction we know about was
       // sent; the ordinary "try again" path is safe here.
+      payingRef.current = false;
       setErrorMessage(err instanceof Error ? err.message : "Payment failed");
       setStep("error");
       return;
@@ -179,6 +186,7 @@ export function PayBillScreen({
 
   function newAttempt() {
     idempotencyKey.current = crypto.randomUUID();
+    payingRef.current = false;
     setStep("pick");
     setVerification(null);
     setQuote(null);
