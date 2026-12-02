@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatKobo, formatStroops, koboToInputValue, nairaInputToKobo } from "./format";
+import { formatKobo, formatStroops, nairaInputToKobo } from "./format";
 
 describe("formatKobo", () => {
   it("formats a whole-naira amount with the naira symbol and thousands separators", () => {
@@ -49,16 +49,5 @@ describe("formatStroops", () => {
   it("accepts a bigint and rejects negative values", () => {
     expect(formatStroops(123333334n)).toBe("12.3333334");
     expect(() => formatStroops("-1")).toThrow(/negative/);
-  });
-});
-
-describe("koboToInputValue", () => {
-  it("converts kobo to a plain naira string", () => {
-    expect(koboToInputValue(2_000_000)).toBe("20000");
-  });
-
-  it("returns an empty string for zero or undefined", () => {
-    expect(koboToInputValue(0)).toBe("");
-    expect(koboToInputValue(undefined)).toBe("");
   });
 });

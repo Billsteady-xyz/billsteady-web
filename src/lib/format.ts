@@ -15,12 +15,6 @@ export function nairaInputToKobo(input: string): number {
   return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
 }
 
-/** Converts integer kobo to a plain naira string suitable for prefilling a number input, e.g. 150000 -> "1500". Zero/undefined -> "". */
-export function koboToInputValue(amountKobo: number | undefined): string {
-  if (!amountKobo) return "";
-  return String(Math.round(amountKobo) / 100);
-}
-
 /**
  * Stellar 7-decimal base units (stroops) as a plain decimal string.
  * Integer-only: the backend deliberately sends `assetAmountStroops` as a

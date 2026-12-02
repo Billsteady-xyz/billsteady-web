@@ -24,12 +24,3 @@ export function orderRefFromHex(hex: string): Uint8Array {
   }
   return bytes;
 }
-
-export function orderRefToHex(bytes: Uint8Array): string {
-  if (bytes.length !== BYTE_LENGTH) {
-    throw new Error(`order_ref must be ${BYTE_LENGTH} bytes, got ${bytes.length}`);
-  }
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}

@@ -207,13 +207,29 @@ export function PayBillScreen({
   }
 
   if (step === "settled") {
-    const paid = resultStatus === "paid";
+    // Surface settlement honestly. "paid" means the biller was paid.
+    // "funded"/"paying" mean the on-chain payment landed but settlement is
+    // still in progress - NOT a refund. "failed" means a refund is owed.
+    // "refunded" means it was already returned.
+    const status = resultStatus;
+    const paid = status === "paid";
+    const refunded = status === "refunded";
+    const inProgress = status === "funded" || status === "paying";
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-        <h2 className="text-xl font-bold text-stone-900">{paid ? "Paid" : "Payment received"}</h2>
+        <h2 className="text-xl font-bold text-stone-900">
+          {paid ? "Paid" : refunded ? "Refunded" : inProgress ? "Payment confirmed" : "Payment received"}
+        </h2>
         {paid ? (
           <p className="mt-2 text-sm text-stone-600">
             {quote?.billerName} has been paid, straight from your wallet.
+          </p>
+        ) : refunded ? (
+          <p className="mt-2 text-sm text-stone-600">Your payment was refunded back to your wallet.</p>
+        ) : inProgress ? (
+          <p className="mt-2 text-sm text-stone-600">
+            Your payment is recorded on-chain. We're paying {quote?.billerName} now — check back
+            shortly.
           </p>
         ) : (
           <p className="mt-2 text-sm text-stone-600">

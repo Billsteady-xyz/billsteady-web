@@ -1,5 +1,4 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { stellarConfig } from "./stellar";
 
 /**
  * SEP-10 Web Authentication, client side (https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md).
@@ -120,5 +119,3 @@ export async function submitSignedChallenge(signedXdr: string): Promise<string> 
   const data = await res.json();
   return data.token as string;
 }
-
-export { HOME_DOMAIN as sep10HomeDomain, stellarConfig };
