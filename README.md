@@ -110,9 +110,9 @@ router deployment. None of those are code changes in this repo.
 
 ## Related repos
 
-- [billsteady-backend](https://github.com/BillSteady/billsteady-backend) — Supabase backend
-- [billsteady-contracts](https://github.com/BillSteady/billsteady-contracts) — the `BillPaymentRouter` Soroban contract
-- [billsteady-landing](https://github.com/BillSteady/billsteady-landing) — the public landing page (live, reflects this same pivot)
+- [billsteady-backend](https://github.com/willy45590/billsteady-backend) — Supabase backend
+- [billsteady-contracts](https://github.com/willy45590/billsteady-contracts) — the `BillPaymentRouter` Soroban contract
+- [billsteady-landing](https://github.com/willy45590/billsteady-landing) — the public landing page (live, reflects this same pivot)
 
 ## Development
 
