@@ -39,13 +39,13 @@ export const USDC_ISSUER =
 
 /**
  * The deployed BillPaymentRouter contract ID (billsteady-contracts/router).
- * Defaults to the current 2-of-3-signer-threshold testnet deployment
- * (commit 3bbf687 in that repo) - independently confirmed live on Horizon
- * and its interface verified to match source via `stellar contract info
- * interface`, not taken on faith. This is a testnet-only default; mainnet
- * has no deployment yet and must be set via VITE_ROUTER_CONTRACT_ID once
- * one exists - never fall back to a testnet contract ID on mainnet.
+ * Defaults to the current testnet deployment — 2-of-3 signers with an
+ * XLM + USDC token allowlist, freshly deployed after the token-in-event
+ * hardening. Its `get_admin_config`/`get_allowed_tokens` were confirmed live
+ * on-chain, not taken on faith. This is a testnet-only default; mainnet has
+ * no deployment yet and must be set via VITE_ROUTER_CONTRACT_ID once one
+ * exists - never fall back to a testnet contract ID on mainnet.
  */
-const TESTNET_ROUTER_CONTRACT_ID = "CDYSRZEQ5SN75PUWOTZ23P5CUNWCXAEJM74IMJTEIA47VFLIURJ2SPGM";
+const TESTNET_ROUTER_CONTRACT_ID = "CCTMNS55XRTO54S4FBQ3Y2MBYNONKJ3DFUYZDFEGTABEBPBYZFWSPZOA";
 export const ROUTER_CONTRACT_ID =
   import.meta.env.VITE_ROUTER_CONTRACT_ID ?? (NETWORK === "testnet" ? TESTNET_ROUTER_CONTRACT_ID : "");
