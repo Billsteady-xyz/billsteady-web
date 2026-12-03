@@ -21,16 +21,16 @@ replaced. Decided and reasoned through with the user:
   account to a vetted settlement address in one atomic call — never through
   contract-held custody.
 
-See [billsteady-landing](https://github.com/willy45590/billsteady-landing)'s
+See [billsteady-landing](https://github.com/Billsteady-xyz/billsteady-landing)'s
 CLAUDE.md for the fullest account of the pivot's reasoning (why non-custodial
 was a deliberate carry-over from the original PRD's regulatory strategy, not
 a given).
 
 This repo is one of four:
 - **billsteady-web** (this repo): the wallet-connect + pay-bill PWA
-- [billsteady-backend](https://github.com/willy45590/billsteady-backend): Supabase backend (SEP-10 auth, bill verification, payment tracking)
-- [billsteady-contracts](https://github.com/willy45590/billsteady-contracts): the `BillPaymentRouter` Soroban contract
-- [billsteady-landing](https://github.com/willy45590/billsteady-landing): the public landing page
+- [billsteady-backend](https://github.com/Billsteady-xyz/billsteady-backend): Supabase backend (SEP-10 auth, bill verification, payment tracking)
+- [billsteady-contracts](https://github.com/Billsteady-xyz/billsteady-contracts): the `BillPaymentRouter` Soroban contract
+- [billsteady-landing](https://github.com/Billsteady-xyz/billsteady-landing): the public landing page
 
 ## Visual direction: "Sunrise Teal"
 Same as billsteady-landing — tokens duplicated into `tailwind.config.js`
