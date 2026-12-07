@@ -5,6 +5,8 @@ straight from your Stellar wallet, in XLM or USDC. Non-custodial, always —
 BillSteady never holds your funds; every payment is signed by your own
 wallet and moves directly to the biller.
 
+**Live:** https://billsteady-web.vercel.app
+
 ## Status (as of 2026-11-12)
 
 This repo pivoted from a naira-only "no crypto" bill planner to this
