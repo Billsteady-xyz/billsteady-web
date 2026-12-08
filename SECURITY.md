@@ -29,6 +29,7 @@ state machine and API wiring, not a real wallet extension or a live backend.
 
 ## Reporting a vulnerability
 
-Please report security issues privately, not in a public issue. Email the
-maintainer directly (the address on the repo's profile). Do not disclose a
-suspected vulnerability in an issue or PR until it has been addressed.
+Please report security issues privately, not in a public issue: use GitHub's
+private vulnerability reporting (this repo's **Security** tab → **Report a
+vulnerability**). Do not disclose a suspected vulnerability in an issue or PR
+until it has been addressed.
