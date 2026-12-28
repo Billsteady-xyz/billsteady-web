@@ -1,5 +1,6 @@
 import { contract, NotFoundError, TransactionBuilder } from "@stellar/stellar-sdk";
 import { rawMessage } from "./errorText";
+import { withTimeout } from "./http";
 import { horizon, ROUTER_CONTRACT_ID, rpc, stellarConfig } from "./stellar";
 
 /**
@@ -72,6 +73,8 @@ export class PaymentRejectedError extends Error {
 /** How long a signed payment stays valid. After this it can never land. */
 export const PAYMENT_VALID_SECONDS = 180;
 
+const CHAIN_CHECK_TIMEOUT_MS = 20_000;
+
 /** Reads what was actually signed, not what we asked for: a wallet may
  * change the fee or wrap the transaction. */
 function readSigned(signedTxXdr: string): SignedPayment {
@@ -85,17 +88,31 @@ function readSigned(signedTxXdr: string): SignedPayment {
   };
 }
 
-/** The SDK sets the expiry from the phone's clock. If that clock is wrong
- * the payment would be dead on arrival, or valid for far too long. */
-async function clockCorrectionSeconds(): Promise<number> {
+/** How far the network's clock is ahead of the phone's, in seconds.
+ * Negative when the phone runs fast. */
+async function clockOffsetSeconds(): Promise<number> {
   try {
     const { closeTime } = await rpc.getLatestLedger();
-    const behind = Math.round(Number(closeTime) - Date.now() / 1000);
-    // Ledgers close every few seconds, so a small gap means nothing.
-    return Number.isFinite(behind) && Math.abs(behind) > 30 ? behind : 0;
+    const offset = Math.round(Number(closeTime) - Date.now() / 1000);
+    return Number.isFinite(offset) ? offset : 0;
   } catch {
     return 0;
   }
+}
+
+/** The SDK sets the expiry from the phone's clock. If that clock is wrong the
+ * payment would be dead on arrival, or stay valid for far too long. Replace
+ * it with the same window in network time, leaving everything else alone. */
+function withNetworkExpiry(unsignedXdr: string, offsetSeconds: number): string {
+  const tx = TransactionBuilder.fromXDR(unsignedXdr, stellarConfig.networkPassphrase);
+  if ("innerTransaction" in tx) throw new Error("Unexpected fee-bump transaction");
+  const maxTime = Math.floor(Date.now() / 1000) + offsetSeconds + PAYMENT_VALID_SECONDS;
+  // cloneFrom drops the contract call's resources and their fee unless they
+  // are passed in again, and the network would refuse what is left.
+  const envelope = tx.toEnvelope();
+  const ext = envelope.type === "envelopeTypeTx" ? envelope.value.tx.ext : null;
+  const sorobanData = ext?.type === "sorobanData" ? ext.value : undefined;
+  return TransactionBuilder.cloneFrom(tx, { timebounds: { minTime: 0, maxTime }, sorobanData }).build().toXDR();
 }
 
 /** ERROR and TRY_AGAIN_LATER mean the node refused to queue the transaction.
@@ -115,7 +132,7 @@ export async function preparePayment(request: PaymentRequest): Promise<PreparedP
     throw new Error("VITE_ROUTER_CONTRACT_ID is not configured - no router contract deployed yet");
   }
 
-  const [correction, client] = await Promise.all([clockCorrectionSeconds(), contract.Client.from<BillPaymentRouterContract>({
+  const [clockOffset, client] = await Promise.all([clockOffsetSeconds(), contract.Client.from<BillPaymentRouterContract>({
     contractId: ROUTER_CONTRACT_ID,
     rpcUrl: stellarConfig.rpcUrl,
     networkPassphrase: stellarConfig.networkPassphrase,
@@ -130,7 +147,7 @@ export async function preparePayment(request: PaymentRequest): Promise<PreparedP
       biller_id: request.onchainBillerId,
       order_ref: Uint8Array.from(request.orderRef),
     },
-    { timeoutInSeconds: PAYMENT_VALID_SECONDS + correction },
+    { timeoutInSeconds: PAYMENT_VALID_SECONDS },
   );
   // A failed simulation is only reported when this getter is read.
   void tx.simulationData;
@@ -141,7 +158,7 @@ export async function preparePayment(request: PaymentRequest): Promise<PreparedP
       try {
         const sent = await tx.signAndSend({
           signTransaction: async (xdr: string) => {
-            const signed = await signTransaction(xdr);
+            const signed = await signTransaction(withNetworkExpiry(xdr, clockOffset));
             const details = readSigned(signed.signedTxXdr);
             hash = details.hash;
             onSigned?.(details);
@@ -172,22 +189,22 @@ export type ChainStatus = "success" | "not_paid" | "unknown";
 /**
  * What the chain itself says about a signed payment. "not_paid" is only
  * returned when it is certain: the transaction failed, or it expired and
- * the network's history shows it never landed.
+ * neither the RPC node nor Horizon has ever seen it.
  */
 export async function checkOnChain(txHash: string, validUntil: number | null): Promise<ChainStatus> {
   if (import.meta.env.VITE_E2E_MOCK === "true") return mockChainStatus();
 
-  const tx = await rpc.getTransaction(txHash);
+  const tx = await withTimeout(rpc.getTransaction(txHash), CHAIN_CHECK_TIMEOUT_MS);
   if (tx.status === "SUCCESS") return "success";
   if (tx.status === "FAILED") return "not_paid";
 
   const marginSeconds = 60;
   if (validUntil === null || tx.latestLedgerCloseTime <= validUntil + marginSeconds) return "unknown";
-  if (tx.oldestLedgerCloseTime < validUntil - PAYMENT_VALID_SECONDS - marginSeconds) return "not_paid";
 
-  // Older than the RPC node remembers (about a week). Horizon keeps longer.
+  // The RPC node forgets after about a week, so its silence proves nothing
+  // on its own. Horizon keeps longer.
   try {
-    const old = await horizon.transactions().transaction(txHash).call();
+    const old = await withTimeout(horizon.transactions().transaction(txHash).call(), CHAIN_CHECK_TIMEOUT_MS);
     return old.successful ? "success" : "not_paid";
   } catch (err) {
     if (err instanceof NotFoundError) return "not_paid";

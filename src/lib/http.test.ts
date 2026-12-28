@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { errorFields, fetchJson } from "./http";
+import { errorText } from "./errorText";
+import { errorFields, fetchJson, withTimeout } from "./http";
 
 describe("fetchJson", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -21,5 +22,17 @@ describe("fetchJson", () => {
     const res = await fetchJson("/x");
     expect(res).toEqual({ status: 502, ok: false, body: null });
     expect(errorFields(res.body)).toEqual({});
+  });
+});
+
+describe("withTimeout", () => {
+  it("gives up on work that never finishes, with a readable reason", async () => {
+    const err = await withTimeout(new Promise(() => {}), 10).catch((e: unknown) => e);
+    expect(errorText(err, "fallback")).toMatch(/taking too long/);
+  });
+
+  it("passes results and errors through", async () => {
+    await expect(withTimeout(Promise.resolve(1), 1000)).resolves.toBe(1);
+    await expect(withTimeout(Promise.reject(new Error("no")), 1000)).rejects.toThrow("no");
   });
 });

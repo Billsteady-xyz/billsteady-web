@@ -16,6 +16,7 @@ import { setPaymentInProgress } from "../lib/chunkReload";
 import { confirmPayment } from "../lib/confirm";
 import { errorText } from "../lib/errorText";
 import { formatBalance, formatKobo, nairaInputToKobo } from "../lib/format";
+import { withTimeout } from "../lib/http";
 import { explorerTxUrl, IS_TESTNET, SUPPORT_URL } from "../lib/network";
 import { orderRefFromHex } from "../lib/orderRef";
 import { PaymentRejectedError, PaymentUncertainError, type PreparedPayment, preparePayment } from "../lib/payment";
@@ -38,6 +39,15 @@ function tokenContractId(asset: AssetCode): string {
   const token = asset === "XLM" ? Asset.native() : new Asset("USDC", USDC_ISSUER);
   return token.contractId(stellarConfig.networkPassphrase);
 }
+
+/** A clock that moved backwards tells us nothing, so that counts as stale. */
+function priceIsStale({ arrivedAt, lastsMs }: { arrivedAt: number; lastsMs: number }): boolean {
+  const age = Date.now() - arrivedAt;
+  return age >= lastsMs || age < -5000;
+}
+
+const PREPARE_TIMEOUT_MS = 45_000;
+const BALANCE_TIMEOUT_MS = 5_000;
 
 /** Null when the balance is unknown: never block a payment on a guess. */
 function spendable(balances: WalletBalances | null, asset: AssetCode): bigint | null {
@@ -88,6 +98,8 @@ export function PayBillScreen({
   // state, because the guard must be visible synchronously within the same
   // event loop turn.
   const payingRef = useRef(false);
+  // When the current price arrived and how long it lasts, by this phone's clock.
+  const priceWindow = useRef({ arrivedAt: 0, lastsMs: 0 });
 
   // Start with an asset the wallet can actually spend.
   const asset: AssetCode = chosenAsset ?? (balances && balances.usdc !== null && balances.usdc > 0n ? "USDC" : "XLM");
@@ -133,11 +145,17 @@ export function PayBillScreen({
   // doesn't see every price as already expired.
   useEffect(() => {
     if (!quote) return;
-    const msLeft = Date.parse(quote.expiresAt) - Date.parse(quote.createdAt);
-    setExpired(msLeft <= 0);
-    if (msLeft <= 0) return;
-    const timer = setTimeout(() => setExpired(true), msLeft);
-    return () => clearTimeout(timer);
+    const lastsMs = Date.parse(quote.expiresAt) - Date.parse(quote.createdAt);
+    priceWindow.current = { arrivedAt: Date.now(), lastsMs };
+    const check = () => setExpired(priceIsStale(priceWindow.current));
+    check();
+    const timer = setTimeout(() => setExpired(true), Math.max(lastsMs, 0));
+    // Timers stop while a phone sleeps, so check again when it wakes.
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [quote?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- one countdown per price
 
   // Build and simulate the payment while the user reads the price. It has to
@@ -151,7 +169,7 @@ export function PayBillScreen({
     setPrepareError(null);
     // The quote's amount, not a number recomputed in the browser.
     const amount = BigInt(quote.assetAmountStroops);
-    Promise.all([
+    const ready = Promise.all([
       preparePayment({
         payerAddress: address,
         tokenContractId: tokenContractId(quote.assetCode),
@@ -163,8 +181,9 @@ export function PayBillScreen({
       preloadWallet(),
       // Simulation ignores the network fee and would let a payment through
       // that then fails on the network, costing the user that fee.
-      fetchBalances(address).catch(() => null),
-    ])
+      withTimeout(fetchBalances(address), BALANCE_TIMEOUT_MS).catch(() => null),
+    ]);
+    withTimeout(ready, PREPARE_TIMEOUT_MS)
       .then(([p, , latest]) => {
         const available = spendable(latest, quote.assetCode);
         if (available !== null && available < amount) throw new Error("insufficient balance");
@@ -272,7 +291,10 @@ export function PayBillScreen({
 
   async function handlePay() {
     if (!quote || !prepared || payingRef.current) return;
-    if (expired) return;
+    if (expired || priceIsStale(priceWindow.current)) {
+      setExpired(true);
+      return;
+    }
 
     payingRef.current = true;
     setPaymentInProgress(true);
@@ -344,7 +366,10 @@ export function PayBillScreen({
             <p className="font-bold">Your payment was sent, but we haven't confirmed it yet.</p>
             <p className="mt-1">Please don't pay this bill again. We've saved the payment and will keep checking it.</p>
             {errorMessage && <p className="mt-2 text-xs text-stone-600">{errorMessage}</p>}
-            <TransactionLink hash={unconfirmed.txHash} />
+            <TransactionLink hash={unconfirmed.txHash} />{" "}
+            <a href={SUPPORT_URL} target="_blank" rel="noreferrer" className="btn-link">
+              Get help
+            </a>
           </div>
         </div>
         <button type="button" onClick={() => void resolve(unconfirmed)} className="btn-primary w-full">

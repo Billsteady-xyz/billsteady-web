@@ -111,7 +111,9 @@ export function useAuth() {
         // The challenge may be used up, so the next tap needs a new one. It
         // has to be fetched now: a request between the tap and the wallet
         // window would get that window blocked.
-        await getChallenge(awaitingApproval.address).then(setAwaitingApproval, () => setAwaitingApproval(null));
+        const next = await getChallenge(awaitingApproval.address).catch(() => null);
+        // Unless the user gave up on this wallet in the meantime.
+        setAwaitingApproval((current) => current && next);
         throw err;
       }
     }),
@@ -120,11 +122,17 @@ export function useAuth() {
 
   useEffect(() => {
     if (!awaitingApproval) return;
-    const timer = setTimeout(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
       if (busy.current) return; // The wallet is already signing this one.
-      getChallenge(awaitingApproval.address).then(setAwaitingApproval, () => setAwaitingApproval(null));
+      const next = await getChallenge(awaitingApproval.address).catch(() => null);
+      // Signed in, or switched wallet, while this was loading.
+      if (!cancelled) setAwaitingApproval(next);
     }, CHALLENGE_REFRESH_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [awaitingApproval]);
 
   const cancelSignIn = useCallback(() => {

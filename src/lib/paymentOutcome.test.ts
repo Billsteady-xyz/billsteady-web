@@ -1,4 +1,6 @@
-import { Account, Asset, Keypair, Networks, NotFoundError, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+// @vitest-environment node
+// (jsdom has its own Uint8Array, which the real SDK encoder refuses.)
+import { Account, Asset, Keypair, Networks, NotFoundError, Operation, SorobanDataBuilder, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // What the SDK's signAndSend does after the wallet signs, per test.
@@ -6,7 +8,7 @@ let afterSigning: () => Promise<unknown>;
 let rpcStatus: Record<string, unknown>;
 let horizonAnswer: () => Promise<{ successful: boolean }>;
 let networkNow = Math.floor(Date.now() / 1000);
-let timeoutUsed = 0;
+const PASSPHRASE = "Test SDF Network ; September 2015";
 
 vi.mock("@stellar/stellar-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@stellar/stellar-sdk")>()),
@@ -14,9 +16,9 @@ vi.mock("@stellar/stellar-sdk", async (importOriginal) => ({
     Client: {
       from: async () => ({
         pay: async (_args: unknown, o: { timeoutInSeconds: number }) => ({
-          ...((timeoutUsed = o.timeoutInSeconds), {}),
-          signAndSend: async (o: { signTransaction: (xdr: string) => Promise<unknown> }) => {
-            await o.signTransaction("unsigned");
+          // Like the real SDK: expiry from the phone's clock, set at signing.
+          signAndSend: async ({ signTransaction }: { signTransaction: (xdr: string) => Promise<unknown> }) => {
+            await signTransaction(unsignedCall(o.timeoutInSeconds).toXDR());
             return afterSigning();
           },
         }),
@@ -40,6 +42,14 @@ const tx = new TransactionBuilder(new Account(kp.publicKey(), "1"), { fee: "100"
   .build();
 tx.sign(kp);
 const signedTxXdr = tx.toXDR();
+
+function unsignedCall(timeoutInSeconds: number) {
+  return new TransactionBuilder(new Account(kp.publicKey(), "7"), { fee: "1000", networkPassphrase: PASSPHRASE })
+    .addOperation(Operation.invokeContractFunction({ contract: Asset.native().contractId(PASSPHRASE), function: "pay", args: [] }))
+    .setSorobanData(new SorobanDataBuilder().setResourceFee(4321).setResources(11, 22, 33).build())
+    .setTimeout(timeoutInSeconds)
+    .build();
+}
 const HASH = Array.from(tx.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
 
 const request = {
@@ -100,12 +110,31 @@ describe("payment outcome", () => {
 
 describe("a phone with the wrong clock", () => {
   it.each([
+    ["right", 0],
     ["an hour slow", 3600],
+    ["exactly one window fast", -PAYMENT_VALID_SECONDS],
     ["an hour fast", -3600],
-  ])("%s still gets the normal validity window in network time", async (_name, behind) => {
-    networkNow = Math.floor(Date.now() / 1000) + behind;
-    await payBill(request);
-    expect(Math.abs(timeoutUsed - (PAYMENT_VALID_SECONDS + behind))).toBeLessThanOrEqual(2);
+  ])("clock %s: asks the wallet for the normal window in network time", async (_name, offset) => {
+    networkNow = Math.floor(Date.now() / 1000) + offset;
+    let asked: Transaction | undefined;
+    await payBill({
+      ...request,
+      signTransaction: async (xdr) => {
+        asked = TransactionBuilder.fromXDR(xdr, PASSPHRASE) as Transaction;
+        return { signedTxXdr };
+      },
+    });
+    expect(Math.abs(Number(asked!.timeBounds!.maxTime) - (networkNow + PAYMENT_VALID_SECONDS))).toBeLessThanOrEqual(2);
+
+    // Nothing but the expiry may differ from what was simulated.
+    const original = unsignedCall(60);
+    expect(asked!.fee).toBe(original.fee);
+    expect(asked!.sequence).toBe(original.sequence);
+    const body = (t: Transaction) => {
+      const { value } = t.toEnvelope() as { value: { tx: { operations: unknown; ext: unknown } } };
+      return { operations: value.tx.operations, ext: value.tx.ext };
+    };
+    expect(body(asked!)).toEqual(body(original));
     networkNow = Math.floor(Date.now() / 1000);
   });
 
@@ -142,12 +171,7 @@ describe("checkOnChain", () => {
     expect(await checkOnChain(HASH, null)).toBe("unknown");
   });
 
-  it("is not_paid once it expired within retained history", async () => {
-    rpcStatus = notFound(120, -9e5);
-    expect(await checkOnChain(HASH, validUntil)).toBe("not_paid");
-  });
-
-  it("asks Horizon when the RPC node no longer holds that history", async () => {
+  it("asks Horizon before saying an expired payment never landed", async () => {
     rpcStatus = notFound(9e5, 3600);
     horizonAnswer = () => Promise.reject(new NotFoundError("Not Found", {} as never));
     expect(await checkOnChain(HASH, validUntil)).toBe("not_paid");

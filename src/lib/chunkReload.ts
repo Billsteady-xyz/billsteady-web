@@ -30,5 +30,10 @@ async function reloadToLatest() {
   const update = navigator.serviceWorker?.getRegistration().then((r) => r?.update());
   // Give the service worker a moment to fetch the new release.
   await Promise.race([update, new Promise((r) => setTimeout(r, 4000))]).catch(() => {});
+  // The user may have tapped "Sign & pay" while we waited.
+  if (paymentInProgress) {
+    sessionStorage.removeItem(KEY);
+    return;
+  }
   window.location.reload();
 }

@@ -42,8 +42,8 @@ reasoning. The old planner UI (PlannerScreen/BillsScreen/AskForTimeScreen,
   `src/App.tsx`'s `lazy()` screen imports and `src/lib/wallet.ts`'s
   dynamic-imported kit.
 
-**Genuinely verified:** 55/55 Vitest tests, clean typecheck/lint, clean
-production build, 16/16 Playwright E2E tests (see "End-to-end tests" below),
+**Genuinely verified:** 58/58 Vitest tests, clean typecheck/lint, clean
+production build, 19/19 Playwright E2E tests (see "End-to-end tests" below),
 smoke-tested (`vite preview` + curl) that the built app serves correctly.
 The API client, request payloads, response types and UI status handling are
 reconciled against `billsteady-backend`'s `README.md` and its
@@ -132,7 +132,7 @@ pnpm build      # production build
 
 ## End-to-end tests
 
-`pnpm test:e2e` runs 16 Playwright tests against a built + previewed
+`pnpm test:e2e` runs 19 Playwright tests against a built + previewed
 app: the full connect → balances → pick a bill → verify → server quote →
 sign & pay → history flow; the amount-required path for a biller that
 cannot price at verification; a recorded settlement failure (asserting the

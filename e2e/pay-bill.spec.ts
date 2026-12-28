@@ -576,3 +576,52 @@ test("History shows the backend's status once it has settled a payment this brow
   await expect(page.getByText(/Checking your payment/)).toHaveCount(0);
   expect(pageErrors(page)).toEqual([]);
 });
+
+test("History never says 'no payments' while one is still being confirmed, and updates when it settles", async ({ page }) => {
+  let settled = false;
+  await reachConfirm(page, {}, {
+    confirm: () =>
+      settled
+        ? { status: 200, body: order({ status: "paid", onchainTxHash: EXPECTED_TX_HASH }) }
+        : { status: 503, body: { error: "down", code: "internal" } },
+  });
+  await page.route("**/payment-orders", (route) => {
+    if (route.request().method() === "POST") return route.fallback();
+    const paid = settled ? [order({ status: "paid", onchainTxHash: EXPECTED_TX_HASH })] : [];
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paid) });
+  });
+  await fillAndContinue(page);
+  await page.getByRole("button", { name: "Sign & pay" }).click();
+  await expect(page.getByText(/Confirming your payment/)).toBeVisible();
+
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByRole("listitem")).toContainText("Don't pay again yet");
+  await expect(page.getByText(/No payments yet/)).toHaveCount(0);
+
+  settled = true;
+  await expect(page.getByRole("listitem")).toContainText("Test payment complete", { timeout: 15_000 });
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("a price that expired while the phone slept can't be paid", async ({ page }) => {
+  await reachConfirm(page);
+  await fillAndContinue(page);
+  const pay = page.getByRole("button", { name: "Sign & pay" });
+  await expect(pay).toBeEnabled({ timeout: 10_000 });
+  // The clock moves on, but no timer fires: what a sleeping phone does.
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 20 * 60_000;
+  });
+  await pay.click();
+  await expect(page.getByRole("button", { name: /Get a new price/ })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __E2E__: Record<string, string> }).__E2E__.payCount)).toBeUndefined();
+});
+
+test("a balance check that never answers doesn't block paying", async ({ page }) => {
+  await reachConfirm(page);
+  await page.route("**/accounts/**", () => {}); // Never answered.
+  await fillAndContinue(page);
+  await expect(page.getByRole("button", { name: "Sign & pay" })).toBeEnabled({ timeout: 12_000 });
+});

@@ -7,6 +7,7 @@
  * transaction hash is public.
  */
 const KEY = "billsteady.pending.v1";
+const changes = new EventTarget();
 
 export interface PendingPayment {
   orderId: string;
@@ -48,6 +49,13 @@ function writeAll(list: PendingPayment[]) {
     // Storage unavailable: the in-page flow still works, only recovery after
     // a closed tab is lost.
   }
+  changes.dispatchEvent(new Event("change"));
+}
+
+/** Runs `listener` whenever a payment starts or stops being unresolved. */
+export function onPendingChange(listener: () => void): () => void {
+  changes.addEventListener("change", listener);
+  return () => changes.removeEventListener("change", listener);
 }
 
 export function listPending(address: string): PendingPayment[] {

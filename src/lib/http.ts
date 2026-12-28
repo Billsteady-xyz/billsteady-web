@@ -38,3 +38,17 @@ export function errorFields(body: unknown): { error?: string; code?: string } {
     code: typeof code === "string" ? code : undefined,
   };
 }
+
+/** For SDK calls that have no time limit of their own. Errors with "timed
+ * out", which errorText turns into a plain sentence. */
+export async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Request timed out")), ms);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
