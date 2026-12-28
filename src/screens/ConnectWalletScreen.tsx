@@ -31,7 +31,7 @@ export function ConnectWalletScreen({
         <>
           <h2 className="mt-5 text-xl font-bold text-stone-900">Connect your Stellar wallet</h2>
           <p className="mt-2 max-w-xs text-sm text-stone-600">
-            Use Freighter, Lobstr, xBull, Albedo or Rabet. No new account, and we never ask for your secret phrase.
+            Use Varial (formerly Freighter), Lobstr, xBull, Albedo or Rabet. No new account, and we never ask for your secret phrase.
           </p>
           {notice && !error && (
             <p role="status" className="mt-4 max-w-xs rounded-xl bg-sunrise-100 p-3 text-sm text-stone-800">

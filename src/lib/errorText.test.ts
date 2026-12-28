@@ -11,6 +11,12 @@ describe("errorText", () => {
   it("explains a missing USDC trustline", () => {
     expect(errorText(new Error("HostError: trustline entry is missing for account"), "x")).toMatch(/Add USDC/);
   });
+  it("explains the token contract's error codes", () => {
+    const sim = (code: number) => new Error(`Transaction simulation failed: "HostError: Error(Contract, #${code})"`);
+    expect(errorText(sim(13), "x")).toMatch(/Add USDC/);
+    expect(errorText(sim(10), "x")).toMatch(/isn't enough/);
+    expect(errorText(sim(3), "Can't pay right now")).toBe("Can't pay right now");
+  });
   it("never shows a raw SDK dump", () => {
     expect(errorText(new Error("Simulation failed\n{\"a\":1}"), "Payment failed")).toBe("Payment failed");
     expect(errorText(undefined, "Payment failed")).toBe("Payment failed");

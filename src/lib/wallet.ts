@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { errorText } from "./errorText";
 import { NETWORK } from "./network";
+import { withPopupWatch } from "./popupWatch";
 
 /**
  * Stellar Wallets Kit (JSR: @creit-tech/stellar-wallets-kit, via the
@@ -120,7 +121,7 @@ export function useStellarWallet() {
    * holding several accounts can't silently sign with another one. */
   const sign = useCallback(async (xdr: string, address?: string) => {
     const kit = await getKit();
-    const { signedTxXdr } = await kit.signTransaction(xdr, { address });
+    const { signedTxXdr } = await withPopupWatch(() => kit.signTransaction(xdr, { address }));
     return signedTxXdr;
   }, []);
 
