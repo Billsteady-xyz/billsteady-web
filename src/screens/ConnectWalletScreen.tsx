@@ -1,12 +1,23 @@
-import { WalletIcon, LockIcon } from "../components/icons";
+import { useEffect } from "react";
+import { LockIcon, WalletIcon } from "../components/icons";
+import { IS_TESTNET } from "../lib/network";
+import { preloadWallet } from "../lib/wallet";
 
 export function ConnectWalletScreen({
   onConnect,
+  onApprove,
+  onCancel,
+  awaitingApproval,
   connecting,
+  notice,
   error,
 }: {
   onConnect: () => void;
+  onApprove: () => void;
+  onCancel: () => void;
+  awaitingApproval: boolean;
   connecting: boolean;
+  notice: string | null;
   error: string | null;
 }) {
   return (
@@ -14,21 +25,59 @@ export function ConnectWalletScreen({
       <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
         <WalletIcon className="h-8 w-8" />
       </div>
-      <h2 className="mt-5 text-xl font-bold text-stone-900">Connect your Stellar wallet</h2>
-      <p className="mt-2 max-w-xs text-sm text-stone-600">
-        Freighter, Lobstr, xBull, or any Stellar wallet you already use. No new account, no seed phrase.
+      {awaitingApproval ? (
+        <ApproveStep onApprove={onApprove} onCancel={onCancel} busy={connecting} />
+      ) : (
+        <>
+          <h2 className="mt-5 text-xl font-bold text-stone-900">Connect your Stellar wallet</h2>
+          <p className="mt-2 max-w-xs text-sm text-stone-600">
+            Use Freighter, Lobstr, xBull, Albedo or Rabet. No new account, and we never ask for your secret phrase.
+          </p>
+          {notice && !error && (
+            <p role="status" className="mt-4 max-w-xs rounded-xl bg-sunrise-100 p-3 text-sm text-stone-800">
+              {notice}
+            </p>
+          )}
+          <button type="button" onClick={onConnect} disabled={connecting} className="btn-primary mt-6 px-7">
+            {connecting ? "Connecting…" : "Connect wallet"}
+          </button>
+        </>
+      )}
+      {error && (
+        <p role="alert" className="mt-3 max-w-xs text-sm text-red-600">
+          {error}
+        </p>
+      )}
+      <p className="mt-5 flex items-center gap-1.5 text-xs text-stone-600">
+        <LockIcon className="h-3.5 w-3.5" /> Only you can approve payments, in your own wallet.
       </p>
-      <button
-        onClick={onConnect}
-        disabled={connecting}
-        className="mt-6 rounded-full bg-brand-600 px-7 py-3 text-sm font-bold text-white shadow-soft transition-transform active:scale-95 disabled:opacity-60"
-      >
-        {connecting ? "Connecting…" : "Connect wallet"}
-      </button>
-      {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
-      <p className="mt-5 flex items-center gap-1.5 text-xs text-stone-500">
-        <LockIcon className="h-3.5 w-3.5" /> Non-custodial — your wallet, your keys, always.
-      </p>
+      {IS_TESTNET && !awaitingApproval && (
+        <p className="mt-6 max-w-xs text-xs text-stone-600">
+          New to this?{" "}
+          <a href="https://albedo.link" target="_blank" rel="noreferrer" className="btn-link">
+            Albedo
+          </a>{" "}
+          works in your phone's browser with nothing to install. You can get free test XLM after you connect.
+        </p>
+      )}
     </div>
+  );
+}
+
+function ApproveStep({ onApprove, onCancel, busy }: { onApprove: () => void; onCancel: () => void; busy: boolean }) {
+  useEffect(preloadWallet, []);
+  return (
+    <>
+      <h2 className="mt-5 text-xl font-bold text-stone-900">One more tap</h2>
+      <p className="mt-2 max-w-xs text-sm text-stone-600">
+        Approve the sign-in to prove this wallet is yours. It costs nothing and moves no money.
+      </p>
+      <button type="button" onClick={onApprove} disabled={busy} className="btn-primary mt-6 px-7">
+        {busy ? "Waiting for your wallet…" : "Approve sign-in"}
+      </button>
+      <button type="button" onClick={onCancel} disabled={busy} className="btn-link mt-4 text-sm">
+        Use a different wallet
+      </button>
+    </>
   );
 }

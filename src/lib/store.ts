@@ -12,11 +12,26 @@ const defaultState: SessionState = {
   sep10Token: null,
 };
 
+/** Reads the token's own expiry so a returning user goes straight to sign-in
+ * instead of meeting a failed request. The backend remains the authority. */
+export function isExpired(token: string, now = Date.now()): boolean {
+  try {
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const { exp } = JSON.parse(atob(payload)) as { exp?: unknown };
+    return typeof exp === "number" && exp * 1000 <= now;
+  } catch {
+    return false; // Not a readable JWT: let the backend decide.
+  }
+}
+
 function load(): SessionState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultState;
-    return { ...defaultState, ...JSON.parse(raw) };
+    const { address, sep10Token } = JSON.parse(raw) as Partial<SessionState>;
+    if (typeof address !== "string" || typeof sep10Token !== "string") return defaultState;
+    if (isExpired(sep10Token)) return defaultState;
+    return { address, sep10Token };
   } catch {
     return defaultState;
   }

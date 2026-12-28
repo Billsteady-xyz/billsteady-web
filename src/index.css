@@ -6,6 +6,17 @@ body {
   @apply bg-cream text-stone-900;
 }
 
+:focus-visible {
+  outline: 3px solid #0f766e;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+
 /* Real device size, not the static viewport unit, which iOS/Android resize
    as browser chrome shows/hides - keeps the bottom nav from jumping or
    getting clipped under the address bar. */
@@ -24,5 +35,19 @@ select {
 @layer components {
   .card {
     @apply rounded-xl border border-gray-100 bg-white p-4 shadow-sm;
+  }
+
+  /* brand-700, not 600: white text needs it to reach WCAG AA contrast.
+     44px is the smallest comfortable touch target. */
+  .btn-primary {
+    @apply min-h-11 rounded-full bg-brand-700 py-2.5 text-sm font-bold text-white shadow-soft transition-transform active:scale-95 disabled:opacity-60;
+  }
+
+  .field {
+    @apply mt-1 min-h-11 w-full rounded-lg border border-stone-300 p-2.5;
+  }
+
+  .btn-link {
+    @apply font-semibold text-brand-700 underline underline-offset-2 disabled:opacity-60;
   }
 }

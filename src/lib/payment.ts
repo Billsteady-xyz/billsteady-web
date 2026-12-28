@@ -1,5 +1,6 @@
-import { contract } from "@stellar/stellar-sdk";
-import { ROUTER_CONTRACT_ID, stellarConfig } from "./stellar";
+import { contract, TransactionBuilder } from "@stellar/stellar-sdk";
+import { rawMessage } from "./errorText";
+import { ROUTER_CONTRACT_ID, rpc, stellarConfig } from "./stellar";
 
 /**
  * Invokes billsteady-contracts' BillPaymentRouter.pay(payer, token, amount,
@@ -14,22 +15,74 @@ import { ROUTER_CONTRACT_ID, stellarConfig } from "./stellar";
 
 interface BillPaymentRouterContract {
   pay: (
-    args: { payer: string; token: string; amount: bigint; biller_id: string; order_ref: Buffer },
+    args: { payer: string; token: string; amount: bigint; biller_id: string; order_ref: Uint8Array },
     options?: contract.MethodOptions,
   ) => Promise<contract.AssembledTransaction<null>>;
 }
 
-export async function payBill(opts: {
+type SignTransaction = (xdr: string) => Promise<{ signedTxXdr: string }>;
+
+export interface PaymentRequest {
   payerAddress: string;
   tokenContractId: string;
   amount: bigint;
   /** The Soroban Symbol from the Backend's quote, NOT the VTpass service id. */
   onchainBillerId: string;
   orderRef: Uint8Array;
-  signTransaction: contract.ClientOptions["signTransaction"];
-}): Promise<{ hash: string }> {
+}
+
+export interface SubmitOptions {
+  signTransaction: SignTransaction;
+  /** Called with the transaction hash after signing and BEFORE broadcast, so
+   * the caller can persist it while no money has moved yet. */
+  onSigned?: (hash: string) => void;
+}
+
+export interface PreparedPayment {
+  /** Asks the wallet to sign straight away (no network call first, so a
+   * popup wallet still counts as opened by the user's tap), then sends. */
+  submit: (opts: SubmitOptions) => Promise<{ hash: string }>;
+}
+
+/**
+ * The transaction was signed and may have reached the network, but its
+ * outcome is unknown. Money may have moved: never offer a plain "try again".
+ */
+export class PaymentUncertainError extends Error {
+  constructor(public readonly hash: string) {
+    super("We could not tell yet whether this payment went through.");
+    this.name = "PaymentUncertainError";
+  }
+}
+
+/** The network definitively refused or failed the transaction: nothing was paid. */
+export class PaymentRejectedError extends Error {
+  constructor(message = "The Stellar network did not accept this payment. No money left your wallet.") {
+    super(message);
+    this.name = "PaymentRejectedError";
+  }
+}
+
+/** How long a signed payment stays valid. After this it can never land. */
+export const PAYMENT_VALID_SECONDS = 180;
+
+/** Browsers have no global Buffer, so the hash is hex-encoded by hand. */
+function hashOfSigned(signedTxXdr: string): string {
+  const hash = TransactionBuilder.fromXDR(signedTxXdr, stellarConfig.networkPassphrase).hash();
+  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** ERROR and TRY_AGAIN_LATER mean the node refused to queue the transaction.
+ * DUPLICATE means it is already queued, so that one stays uncertain. */
+function wasRefusedAtSubmission(err: unknown): boolean {
+  return /"status":\s*"(ERROR|TRY_AGAIN_LATER)"/.test(rawMessage(err));
+}
+
+/** Builds and simulates pay(). Throws here, before any wallet prompt, if the
+ * payment could not succeed (not enough balance, no USDC trustline, ...). */
+export async function preparePayment(request: PaymentRequest): Promise<PreparedPayment> {
   if (import.meta.env.VITE_E2E_MOCK === "true") {
-    return mockPayBill({ ...opts, signTransaction: toMockSigner(opts.signTransaction) });
+    return mockPreparePayment(request);
   }
 
   if (!ROUTER_CONTRACT_ID) {
@@ -40,20 +93,73 @@ export async function payBill(opts: {
     contractId: ROUTER_CONTRACT_ID,
     rpcUrl: stellarConfig.rpcUrl,
     networkPassphrase: stellarConfig.networkPassphrase,
-    publicKey: opts.payerAddress,
-    signTransaction: opts.signTransaction,
+    publicKey: request.payerAddress,
   });
 
-  const tx = await client.pay({
-    payer: opts.payerAddress,
-    token: opts.tokenContractId,
-    amount: opts.amount,
-    biller_id: opts.onchainBillerId,
-    order_ref: Buffer.from(opts.orderRef),
-  });
+  const tx = await client.pay(
+    {
+      payer: request.payerAddress,
+      token: request.tokenContractId,
+      amount: request.amount,
+      biller_id: request.onchainBillerId,
+      order_ref: Uint8Array.from(request.orderRef),
+    },
+    { timeoutInSeconds: PAYMENT_VALID_SECONDS },
+  );
+  // A failed simulation is only reported when this getter is read.
+  void tx.simulationData;
 
-  const sent = await tx.signAndSend();
-  return { hash: sent.sendTransactionResponse?.hash ?? "" };
+  return {
+    async submit({ signTransaction, onSigned }) {
+      let hash = "";
+      try {
+        const sent = await tx.signAndSend({
+          signTransaction: async (xdr: string) => {
+            const signed = await signTransaction(xdr);
+            hash = hashOfSigned(signed.signedTxXdr);
+            onSigned?.(hash);
+            return signed;
+          },
+        });
+        if (sent.getTransactionResponse?.status === "FAILED") throw new PaymentRejectedError();
+        return { hash: hash || (sent.sendTransactionResponse?.hash ?? "") };
+      } catch (err) {
+        if (err instanceof PaymentRejectedError) throw err;
+        // Never signed, so nothing can have been sent.
+        if (!hash) throw err;
+        if (wasRefusedAtSubmission(err)) throw new PaymentRejectedError();
+        throw new PaymentUncertainError(hash);
+      }
+    },
+  };
+}
+
+/** Prepare and submit in one step. */
+export async function payBill(opts: PaymentRequest & SubmitOptions): Promise<{ hash: string }> {
+  const prepared = await preparePayment(opts);
+  return prepared.submit(opts);
+}
+
+export type ChainStatus = "success" | "not_paid" | "unknown";
+
+/**
+ * What the chain itself says about a signed payment. "not_paid" is only
+ * returned when it is certain: the transaction failed, or its validity
+ * window closed inside the history the RPC node still holds.
+ */
+export async function checkOnChain(txHash: string, signedAt: number): Promise<ChainStatus> {
+  if (import.meta.env.VITE_E2E_MOCK === "true") return mockChainStatus();
+
+  const tx = await rpc.getTransaction(txHash);
+  if (tx.status === "SUCCESS") return "success";
+  if (tx.status === "FAILED") return "not_paid";
+
+  // A phone clock can be wrong, so allow a wide margin on both sides.
+  const marginSeconds = 600;
+  const signedAtSeconds = signedAt / 1000;
+  const windowClosed = tx.latestLedgerCloseTime > signedAtSeconds + PAYMENT_VALID_SECONDS + marginSeconds;
+  const historyCoversIt = tx.oldestLedgerCloseTime < signedAtSeconds - marginSeconds;
+  return windowClosed && historyCoversIt ? "not_paid" : "unknown";
 }
 
 /**
@@ -68,50 +174,36 @@ export async function payBill(opts: {
  * calls the real signTransaction callback, so the UI -> wallet wiring
  * itself is genuinely exercised, not skipped.
  */
-/**
- * The E2E mock needs one plain `xdr -> signedTxXdr` callback. The SDK's
- * `ClientOptions["signTransaction"]` may also be a `Signer` object, so
- * narrow it explicitly here rather than double-casting through `unknown`
- * (which would silently keep compiling if the real shape changed).
- */
-type MockSignTransaction = (xdr: string) => Promise<{ signedTxXdr: string }>;
-
-function toMockSigner(signTransaction: contract.ClientOptions["signTransaction"]): MockSignTransaction {
-  if (typeof signTransaction === "function") {
-    return (xdr) => signTransaction(xdr);
-  }
-  if (typeof signTransaction === "object" && signTransaction !== null && "signTransaction" in signTransaction) {
-    // A `Signer` (or a SEP-43 wallet object): the SDK accepts it, but the
-    // mock needs the bare callback. Narrow on the property, not a blind
-    // double-cast, so a future shape change is a compile error.
-    const signer = signTransaction as { signTransaction: MockSignTransaction };
-    return (xdr) => signer.signTransaction(xdr);
-  }
-  throw new Error("mockPayBill requires a signTransaction callback or Signer");
+function e2eConfig(): Record<string, string> {
+  return (globalThis as unknown as { __E2E__?: Record<string, string> }).__E2E__ ?? {};
 }
 
-async function mockPayBill(opts: {
-  payerAddress: string;
-  amount: bigint;
-  onchainBillerId: string;
-  orderRef: Uint8Array;
-  signTransaction: MockSignTransaction;
-}): Promise<{ hash: string }> {
-  const cfg = (globalThis as unknown as { __E2E__?: Record<string, string> }).__E2E__ ?? {};
-  if (cfg.payError) throw new Error(cfg.payError);
-  // Record what the screen actually asked the contract to do, so E2E can
-  // assert it used the server's quote (on-chain id + exact stroops), not a
-  // client-recomputed amount.
-  cfg.lastPaymentAmount = opts.amount.toString();
-  cfg.lastPaymentBillerId = opts.onchainBillerId;
+function mockChainStatus(): ChainStatus {
+  return (e2eConfig().chainStatus as ChainStatus | undefined) ?? "unknown";
+}
 
-  // Exercise the real wallet-signing wiring even though the "transaction"
-  // here is a placeholder, not a real Soroban envelope - proves PayBillScreen
-  // wires opts.signTransaction through correctly.
-  await opts.signTransaction("e2e-mock-unsigned-xdr");
+function mockPreparePayment(request: PaymentRequest): PreparedPayment {
+  const cfg = e2eConfig();
+  if (cfg.prepareError) throw new Error(cfg.prepareError);
+  return {
+    async submit({ signTransaction, onSigned }) {
+      // Record what the screen actually asked the contract to do, so E2E can
+      // assert it used the server's quote (on-chain id + exact stroops), not
+      // a client-recomputed amount.
+      cfg.lastPaymentAmount = request.amount.toString();
+      cfg.lastPaymentBillerId = request.onchainBillerId;
+      cfg.payCount = String(Number(cfg.payCount ?? "0") + 1);
 
-  const orderRefHex = Array.from(opts.orderRef)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  return { hash: cfg.payTxHash ?? `e2e-mock-tx-${orderRefHex.slice(0, 16)}` };
+      // Exercise the real wallet-signing wiring even though the
+      // "transaction" here is a placeholder, not a real Soroban envelope.
+      await signTransaction("e2e-mock-unsigned-xdr");
+
+      const orderRefHex = Array.from(request.orderRef, (b) => b.toString(16).padStart(2, "0")).join("");
+      const hash = cfg.payTxHash ?? `e2e-mock-tx-${orderRefHex.slice(0, 16)}`;
+      onSigned?.(hash);
+      if (cfg.payRejected) throw new PaymentRejectedError();
+      if (cfg.payUncertain) throw new PaymentUncertainError(hash);
+      return { hash };
+    },
+  };
 }

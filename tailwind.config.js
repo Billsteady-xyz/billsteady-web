@@ -28,6 +28,9 @@ export default {
           100: "#fff6e5",
         },
       },
+      minHeight: {
+        11: "2.75rem",
+      },
       boxShadow: {
         soft: "0 8px 24px -8px rgb(15 118 110 / 0.18)",
         "soft-sunrise": "0 8px 24px -8px rgb(217 119 6 / 0.22)",

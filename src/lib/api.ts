@@ -77,11 +77,34 @@ function authHeaders(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}` };
 }
 
+/** Longer than the backend's own upstream timeouts, short enough that a
+ * stalled 3G connection doesn't look like a frozen app. */
+const REQUEST_TIMEOUT_MS = 45_000;
+
+let onSessionRejected: ((token: string) => void) | null = null;
+
+/** Registers what to do when the backend says a session is no longer valid. */
+export function setSessionRejectedHandler(handler: ((token: string) => void) | null) {
+  onSessionRejected = handler;
+}
+
 async function request<T>(path: string, init: RequestInit, token: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: { ...authHeaders(token), ...(init.headers ?? {}) },
-  });
+  // AbortController rather than AbortSignal.timeout: older Android WebViews
+  // and Safari 15 lack the latter.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: { ...authHeaders(token), ...(init.headers ?? {}) },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (res.status === 401) onSessionRejected?.(token);
 
   if (!res.ok) {
     // The backend answers with { error, code }; show that rather than a
