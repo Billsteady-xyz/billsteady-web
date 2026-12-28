@@ -8,10 +8,24 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
+      workbox: {
+        // Only what the first screen needs. The Stellar SDK and wallet code
+        // are about 1MB, too much to download in the background on mobile
+        // data before someone has decided to connect. They are cached the
+        // first time they are used instead.
+        globPatterns: ["index.html", "assets/app-*.js", "assets/*.{css,woff2}"],
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith("/assets/"),
+            handler: "CacheFirst",
+            options: { cacheName: "assets", expiration: { maxEntries: 60 } },
+          },
+        ],
+      },
       manifest: {
         name: "BillSteady",
         short_name: "BillSteady",
-        description: "Pay Nigerian bills with XLM or USDC — non-custodial, straight from your wallet.",
+        description: "Pay Nigerian bills with XLM or USDC, straight from your own wallet.",
         theme_color: "#0f766e",
         background_color: "#fffbf2",
         display: "standalone",
@@ -30,6 +44,7 @@ export default defineConfig({
   ],
   build: {
     target: "es2020",
+    rollupOptions: { output: { entryFileNames: "assets/app-[hash].js" } },
   },
   test: {
     globals: true,
