@@ -1,7 +1,19 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+
+/** The CSP in vercel.json would silently block an RPC host it doesn't list,
+ * and with it every payment. Fail the build instead. */
+function assertRpcAllowedByCsp() {
+  const rpcUrl = process.env.VITE_STELLAR_MAINNET_RPC_URL;
+  if (!rpcUrl) return;
+  const { hostname, origin } = new URL(rpcUrl);
+  const allowed = hostname.endsWith(".stellar.org") || readFileSync("vercel.json", "utf8").includes(origin);
+  if (!allowed) throw new Error(`Add ${origin} to connect-src in vercel.json: the CSP blocks it.`);
+}
+assertRpcAllowedByCsp();
 
 export default defineConfig({
   plugins: [

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { setSessionRejectedHandler } from "./api";
 import { errorText } from "./errorText";
+import { listPending } from "./pending";
 import { useSessionState } from "./store";
 import { useStellarWallet } from "./wallet";
 
@@ -17,6 +18,17 @@ interface ReadyChallenge {
   transaction: string;
 }
 
+/** Challenges last five minutes on the backend and work once. */
+const CHALLENGE_REFRESH_MS = 4 * 60_000;
+
+async function getChallenge(address: string): Promise<ReadyChallenge> {
+  const { requestChallenge, validateChallenge } = await import("./sep10");
+  const { stellarConfig } = await import("./stellar");
+  const { transaction, network_passphrase } = await requestChallenge(address);
+  validateChallenge(transaction, address, network_passphrase ?? stellarConfig.networkPassphrase);
+  return { address, transaction };
+}
+
 export function useAuth() {
   const wallet = useStellarWallet();
   const [session, setSession] = useSessionState();
@@ -28,15 +40,20 @@ export function useAuth() {
   const busy = useRef(false);
 
   const currentToken = session.sep10Token;
+  const currentAddress = session.address;
   useEffect(() => {
     setSessionRejectedHandler((rejected) => {
       // A slow response to an older session must not end the current one.
       if (rejected !== currentToken) return;
       setSession({ address: null, sep10Token: null });
-      setNotice("You were signed out to keep your account safe. Connect again to continue.");
+      setNotice(
+        currentAddress && listPending(currentAddress).length > 0
+          ? "Your payment was sent. Don't pay that bill again. Connect the same wallet to see what happened to it."
+          : "You were signed out to keep your account safe. Connect again to continue.",
+      );
     });
     return () => setSessionRejectedHandler(null);
-  }, [currentToken, setSession]);
+  }, [currentToken, currentAddress, setSession]);
 
   const { connect, disconnect, sign } = wallet;
 
@@ -75,14 +92,7 @@ export function useAuth() {
       run(async () => {
         setAwaitingApproval(null);
         const { address, needsTapToSign } = await connect();
-
-        const { requestChallenge, validateChallenge } = await import("./sep10");
-        const { stellarConfig } = await import("./stellar");
-
-        const { transaction, network_passphrase } = await requestChallenge(address);
-        validateChallenge(transaction, address, network_passphrase ?? stellarConfig.networkPassphrase);
-
-        const challenge = { address, transaction };
+        const challenge = await getChallenge(address);
         if (needsTapToSign) {
           setAwaitingApproval(challenge);
           return;
@@ -94,10 +104,28 @@ export function useAuth() {
 
   const approveSignIn = useCallback(
     () => run(async () => {
-      if (awaitingApproval) await finishSignIn(awaitingApproval);
+      if (!awaitingApproval) return;
+      try {
+        await finishSignIn(awaitingApproval);
+      } catch (err) {
+        // The challenge may be used up, so the next tap needs a new one. It
+        // has to be fetched now: a request between the tap and the wallet
+        // window would get that window blocked.
+        await getChallenge(awaitingApproval.address).then(setAwaitingApproval, () => setAwaitingApproval(null));
+        throw err;
+      }
     }),
     [run, awaitingApproval, finishSignIn],
   );
+
+  useEffect(() => {
+    if (!awaitingApproval) return;
+    const timer = setTimeout(() => {
+      if (busy.current) return; // The wallet is already signing this one.
+      getChallenge(awaitingApproval.address).then(setAwaitingApproval, () => setAwaitingApproval(null));
+    }, CHALLENGE_REFRESH_MS);
+    return () => clearTimeout(timer);
+  }, [awaitingApproval]);
 
   const cancelSignIn = useCallback(() => {
     setAwaitingApproval(null);

@@ -50,7 +50,10 @@ export function HistoryScreen({ token, address }: { token: string; address: stri
     );
   }
 
-  const checking = new Set(listPending(address).map((p) => p.orderId));
+  // Only while the backend still shows it unpaid: once it has recorded the
+  // money, its own status is the truth.
+  const pendingIds = new Set(listPending(address).map((p) => p.orderId));
+  const checking = new Set(orders.filter((o) => o.status === "quote" && pendingIds.has(o.id)).map((o) => o.id));
   // A price the user looked at but never paid is not a payment.
   const payments = orders.filter((o) => o.status !== "quote" || checking.has(o.id));
 

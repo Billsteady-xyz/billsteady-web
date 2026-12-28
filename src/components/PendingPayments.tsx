@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { type ConfirmOutcome, confirmPayment } from "../lib/confirm";
 import { errorText } from "../lib/errorText";
 import { formatKobo } from "../lib/format";
-import { explorerTxUrl } from "../lib/network";
+import { explorerTxUrl, SUPPORT_URL } from "../lib/network";
 import { listPending, type PendingPayment } from "../lib/pending";
 
 /**
@@ -56,7 +56,7 @@ function PendingCard({
       {outcome === null && <p>Checking your earlier payment of {bill}…</p>}
       {outcome?.kind === "order" && <p>Your earlier payment of {bill} was found. See History for its status.</p>}
       {outcome?.kind === "not_paid" && (
-        <p>Your earlier payment of {bill} did not go through. No money left your wallet, so you can pay again.</p>
+        <p>Your earlier payment of {bill} did not go through. The bill amount was not taken, so you can pay again.</p>
       )}
       {outcome?.kind === "unknown" && (
         <>
@@ -71,6 +71,9 @@ function PendingCard({
             </button>
             <a href={explorerTxUrl(payment.txHash)} target="_blank" rel="noreferrer" className="btn-link">
               View transaction
+            </a>
+            <a href={SUPPORT_URL} target="_blank" rel="noreferrer" className="btn-link">
+              Get help
             </a>
           </div>
         </>

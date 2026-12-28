@@ -12,6 +12,7 @@ import {
   verifyBill,
 } from "../lib/api";
 import { fetchBalances, type WalletBalances } from "../lib/balances";
+import { setPaymentInProgress } from "../lib/chunkReload";
 import { confirmPayment } from "../lib/confirm";
 import { errorText } from "../lib/errorText";
 import { formatBalance, formatKobo, nairaInputToKobo } from "../lib/format";
@@ -20,6 +21,7 @@ import { orderRefFromHex } from "../lib/orderRef";
 import { PaymentRejectedError, PaymentUncertainError, type PreparedPayment, preparePayment } from "../lib/payment";
 import { type PendingPayment, removePending, savePending } from "../lib/pending";
 import { stellarConfig, USDC_ISSUER } from "../lib/stellar";
+import { preloadWallet } from "../lib/wallet";
 import { WarningIcon } from "../components/icons";
 
 type Step = "pick" | "amount" | "verifying" | "quoting" | "confirm" | "paying" | "confirming" | "settled" | "unconfirmed";
@@ -127,14 +129,16 @@ export function PayBillScreen({
   }, [address, onForm]);
 
   // Swap the pay button for "get a new price" the moment the price expires.
+  // Counted from when the price arrived, so a phone with the wrong clock
+  // doesn't see every price as already expired.
   useEffect(() => {
     if (!quote) return;
-    const msLeft = Date.parse(quote.expiresAt) - Date.now();
+    const msLeft = Date.parse(quote.expiresAt) - Date.parse(quote.createdAt);
     setExpired(msLeft <= 0);
     if (msLeft <= 0) return;
     const timer = setTimeout(() => setExpired(true), msLeft);
     return () => clearTimeout(timer);
-  }, [quote]);
+  }, [quote?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- one countdown per price
 
   // Build and simulate the payment while the user reads the price. It has to
   // be ready before they tap: a popup wallet opened after a slow network call
@@ -145,14 +149,27 @@ export function PayBillScreen({
     let cancelled = false;
     setPrepared(null);
     setPrepareError(null);
-    preparePayment({
-      payerAddress: address,
-      tokenContractId: tokenContractId(quote.assetCode),
-      // The quote's amount, not a number recomputed in the browser.
-      amount: BigInt(quote.assetAmountStroops),
-      onchainBillerId: quote.onchainBillerId,
-      orderRef: orderRefFromHex(quote.orderRefHex),
-    })
+    // The quote's amount, not a number recomputed in the browser.
+    const amount = BigInt(quote.assetAmountStroops);
+    Promise.all([
+      preparePayment({
+        payerAddress: address,
+        tokenContractId: tokenContractId(quote.assetCode),
+        amount,
+        onchainBillerId: quote.onchainBillerId,
+        orderRef: orderRefFromHex(quote.orderRefHex),
+      }),
+      // After a page reload the wallet code isn't loaded yet.
+      preloadWallet(),
+      // Simulation ignores the network fee and would let a payment through
+      // that then fails on the network, costing the user that fee.
+      fetchBalances(address).catch(() => null),
+    ])
+      .then(([p, , latest]) => {
+        const available = spendable(latest, quote.assetCode);
+        if (available !== null && available < amount) throw new Error("insufficient balance");
+        return p;
+      })
       .then((p) => {
         if (!cancelled) setPrepared(p);
       })
@@ -230,6 +247,7 @@ export function PayBillScreen({
 
   function backToConfirm(message: string) {
     payingRef.current = false;
+    setPaymentInProgress(false);
     setErrorMessage(message);
     setPrepareAttempt((n) => n + 1);
     setStep("confirm");
@@ -243,7 +261,7 @@ export function PayBillScreen({
       setQuote(outcome.order);
       setStep("settled");
     } else if (outcome.kind === "not_paid") {
-      backToConfirm("The payment didn't go through and no money left your wallet. You can try again.");
+      backToConfirm(new PaymentRejectedError().message);
     } else {
       // Do NOT say "payment failed": that could lead to paying twice.
       setUnconfirmed(payment);
@@ -254,12 +272,10 @@ export function PayBillScreen({
 
   async function handlePay() {
     if (!quote || !prepared || payingRef.current) return;
-    if (Date.parse(quote.expiresAt) <= Date.now()) {
-      setExpired(true);
-      return;
-    }
+    if (expired) return;
 
     payingRef.current = true;
+    setPaymentInProgress(true);
     setStep("paying");
     setErrorMessage(null);
 
@@ -267,14 +283,14 @@ export function PayBillScreen({
     try {
       await prepared.submit({
         signTransaction: async (xdr) => ({ signedTxXdr: await sign(xdr, address) }),
-        onSigned: (txHash) => {
+        onSigned: ({ hash: txHash, validUntil }) => {
           payment = {
             orderId: quote.id,
             txHash,
             address,
             billerName: quote.billerName,
             amountKobo: quote.amountKobo,
-            signedAt: Date.now(),
+            validUntil,
           };
           savePending(payment);
         },
@@ -291,6 +307,7 @@ export function PayBillScreen({
       }
     }
     if (payment) await resolve(payment);
+    setPaymentInProgress(false);
   }
 
   function newAttempt() {

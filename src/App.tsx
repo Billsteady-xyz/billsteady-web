@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useState } from "react";
 import { IS_TESTNET } from "./lib/network";
 import { useAuth } from "./lib/useAuth";
 import { ConnectWalletScreen } from "./screens/ConnectWalletScreen";
@@ -24,6 +24,23 @@ const TABS: { id: Tab; label: string; Icon: typeof WalletIcon }[] = [
   { id: "pay", label: "Pay a bill", Icon: PayIcon },
   { id: "history", label: "History", Icon: HistoryIcon },
 ];
+
+/** Loads and fails on its own, without taking the rest of the app down. */
+function Section({ children }: { children: ReactNode }) {
+  return (
+    <ErrorBoundary>
+      <Suspense
+        fallback={
+          <div role="status" className="flex flex-1 items-center justify-center p-6 text-sm text-stone-600">
+            Loading…
+          </div>
+        }
+      >
+        {children}
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("pay");
@@ -64,24 +81,20 @@ export default function App() {
             error={auth.error}
           />
         ) : (
-          <ErrorBoundary>
-            <Suspense
-              fallback={
-                <div role="status" className="flex flex-1 items-center justify-center p-6 text-sm text-stone-600">
-                  Loading…
-                </div>
-              }
-            >
+          <>
+            <Section>
               <PendingPayments
                 key={`${auth.address}-${pendingVersion}`}
                 token={auth.token}
                 address={auth.address}
                 onResolved={refreshHistory}
               />
-              {tab === "wallet" && <WalletScreen address={auth.address} onDisconnect={auth.signOut} />}
-              {/* Hidden, not unmounted: switching tabs must never abandon a
-                  payment that is waiting for the wallet. */}
-              <div className={tab === "pay" ? "flex flex-1 flex-col" : "hidden"}>
+            </Section>
+            {/* Hidden, not unmounted, and in its own error boundary: nothing
+                that happens in another tab may abandon a payment that is
+                waiting for the wallet. */}
+            <div className={tab === "pay" ? "flex flex-1 flex-col" : "hidden"}>
+              <Section>
                 <PayBillScreen
                   key={auth.address}
                   active={tab === "pay"}
@@ -91,10 +104,19 @@ export default function App() {
                   onOpenWallet={() => setTab("wallet")}
                   onUnresolved={() => setPendingVersion((n) => n + 1)}
                 />
-              </div>
-              {tab === "history" && <HistoryScreen key={historyVersion} token={auth.token} address={auth.address} />}
-            </Suspense>
-          </ErrorBoundary>
+              </Section>
+            </div>
+            {tab === "wallet" && (
+              <Section>
+                <WalletScreen address={auth.address} onDisconnect={auth.signOut} />
+              </Section>
+            )}
+            {tab === "history" && (
+              <Section>
+                <HistoryScreen key={historyVersion} token={auth.token} address={auth.address} />
+              </Section>
+            )}
+          </>
         )}
       </main>
 

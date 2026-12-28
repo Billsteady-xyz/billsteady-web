@@ -1,4 +1,5 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { errorFields, fetchJson } from "./http";
 
 /**
  * SEP-10 Web Authentication, client side (https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md).
@@ -45,11 +46,11 @@ export async function requestChallenge(account: string): Promise<ChallengeRespon
   url.searchParams.set("account", account);
   url.searchParams.set("home_domain", HOME_DOMAIN);
 
-  const res = await fetch(url.toString());
+  const res = await fetchJson(url.toString());
   if (!res.ok) {
-    throw new Error(`SEP-10 challenge request failed: ${res.status}`);
+    throw new Error(errorFields(res.body).error ?? "Could not start sign-in. Please try again.");
   }
-  return res.json();
+  return res.body as ChallengeResponse;
 }
 
 /**
@@ -108,14 +109,15 @@ export function validateChallenge(xdr: string, account: string, networkPassphras
 }
 
 export async function submitSignedChallenge(signedXdr: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/sep10-auth`, {
+  const res = await fetchJson(`${API_BASE}/sep10-auth`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transaction: signedXdr }),
   });
   if (!res.ok) {
-    throw new Error(`SEP-10 token exchange failed: ${res.status}`);
+    throw new Error(errorFields(res.body).error ?? "Could not finish signing in. Please try again.");
   }
-  const data = await res.json();
-  return data.token as string;
+  const { token } = (res.body ?? {}) as { token?: unknown };
+  if (typeof token !== "string") throw new Error("Could not finish signing in. Please try again.");
+  return token;
 }

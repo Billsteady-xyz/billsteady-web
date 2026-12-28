@@ -65,7 +65,9 @@ export function ConnectWalletScreen({
 }
 
 function ApproveStep({ onApprove, onCancel, busy }: { onApprove: () => void; onCancel: () => void; busy: boolean }) {
-  useEffect(preloadWallet, []);
+  useEffect(() => {
+    preloadWallet().catch(() => {});
+  }, []);
   return (
     <>
       <h2 className="mt-5 text-xl font-bold text-stone-900">One more tap</h2>

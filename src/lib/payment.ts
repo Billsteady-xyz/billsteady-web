@@ -1,6 +1,6 @@
-import { contract, TransactionBuilder } from "@stellar/stellar-sdk";
+import { contract, NotFoundError, TransactionBuilder } from "@stellar/stellar-sdk";
 import { rawMessage } from "./errorText";
-import { ROUTER_CONTRACT_ID, rpc, stellarConfig } from "./stellar";
+import { horizon, ROUTER_CONTRACT_ID, rpc, stellarConfig } from "./stellar";
 
 /**
  * Invokes billsteady-contracts' BillPaymentRouter.pay(payer, token, amount,
@@ -31,11 +31,17 @@ export interface PaymentRequest {
   orderRef: Uint8Array;
 }
 
+export interface SignedPayment {
+  hash: string;
+  /** Network time in seconds after which it can never land; null = never expires. */
+  validUntil: number | null;
+}
+
 export interface SubmitOptions {
   signTransaction: SignTransaction;
   /** Called with the transaction hash after signing and BEFORE broadcast, so
    * the caller can persist it while no money has moved yet. */
-  onSigned?: (hash: string) => void;
+  onSigned?: (signed: SignedPayment) => void;
 }
 
 export interface PreparedPayment {
@@ -57,7 +63,7 @@ export class PaymentUncertainError extends Error {
 
 /** The network definitively refused or failed the transaction: nothing was paid. */
 export class PaymentRejectedError extends Error {
-  constructor(message = "The Stellar network did not accept this payment. No money left your wallet.") {
+  constructor(message = "This payment didn't go through and the bill amount was not taken. You can try again.") {
     super(message);
     this.name = "PaymentRejectedError";
   }
@@ -66,10 +72,30 @@ export class PaymentRejectedError extends Error {
 /** How long a signed payment stays valid. After this it can never land. */
 export const PAYMENT_VALID_SECONDS = 180;
 
-/** Browsers have no global Buffer, so the hash is hex-encoded by hand. */
-function hashOfSigned(signedTxXdr: string): string {
-  const hash = TransactionBuilder.fromXDR(signedTxXdr, stellarConfig.networkPassphrase).hash();
-  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+/** Reads what was actually signed, not what we asked for: a wallet may
+ * change the fee or wrap the transaction. */
+function readSigned(signedTxXdr: string): SignedPayment {
+  const tx = TransactionBuilder.fromXDR(signedTxXdr, stellarConfig.networkPassphrase);
+  const inner = "innerTransaction" in tx ? tx.innerTransaction : tx;
+  const maxTime = Number(inner.timeBounds?.maxTime ?? 0);
+  return {
+    // Browsers have no global Buffer, so the hash is hex-encoded by hand.
+    hash: Array.from(tx.hash(), (b) => b.toString(16).padStart(2, "0")).join(""),
+    validUntil: maxTime > 0 ? maxTime : null,
+  };
+}
+
+/** The SDK sets the expiry from the phone's clock. If that clock is wrong
+ * the payment would be dead on arrival, or valid for far too long. */
+async function clockCorrectionSeconds(): Promise<number> {
+  try {
+    const { closeTime } = await rpc.getLatestLedger();
+    const behind = Math.round(Number(closeTime) - Date.now() / 1000);
+    // Ledgers close every few seconds, so a small gap means nothing.
+    return Number.isFinite(behind) && Math.abs(behind) > 30 ? behind : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** ERROR and TRY_AGAIN_LATER mean the node refused to queue the transaction.
@@ -89,12 +115,12 @@ export async function preparePayment(request: PaymentRequest): Promise<PreparedP
     throw new Error("VITE_ROUTER_CONTRACT_ID is not configured - no router contract deployed yet");
   }
 
-  const client = await contract.Client.from<BillPaymentRouterContract>({
+  const [correction, client] = await Promise.all([clockCorrectionSeconds(), contract.Client.from<BillPaymentRouterContract>({
     contractId: ROUTER_CONTRACT_ID,
     rpcUrl: stellarConfig.rpcUrl,
     networkPassphrase: stellarConfig.networkPassphrase,
     publicKey: request.payerAddress,
-  });
+  })]);
 
   const tx = await client.pay(
     {
@@ -104,7 +130,7 @@ export async function preparePayment(request: PaymentRequest): Promise<PreparedP
       biller_id: request.onchainBillerId,
       order_ref: Uint8Array.from(request.orderRef),
     },
-    { timeoutInSeconds: PAYMENT_VALID_SECONDS },
+    { timeoutInSeconds: PAYMENT_VALID_SECONDS + correction },
   );
   // A failed simulation is only reported when this getter is read.
   void tx.simulationData;
@@ -116,8 +142,9 @@ export async function preparePayment(request: PaymentRequest): Promise<PreparedP
         const sent = await tx.signAndSend({
           signTransaction: async (xdr: string) => {
             const signed = await signTransaction(xdr);
-            hash = hashOfSigned(signed.signedTxXdr);
-            onSigned?.(hash);
+            const details = readSigned(signed.signedTxXdr);
+            hash = details.hash;
+            onSigned?.(details);
             return signed;
           },
         });
@@ -144,22 +171,28 @@ export type ChainStatus = "success" | "not_paid" | "unknown";
 
 /**
  * What the chain itself says about a signed payment. "not_paid" is only
- * returned when it is certain: the transaction failed, or its validity
- * window closed inside the history the RPC node still holds.
+ * returned when it is certain: the transaction failed, or it expired and
+ * the network's history shows it never landed.
  */
-export async function checkOnChain(txHash: string, signedAt: number): Promise<ChainStatus> {
+export async function checkOnChain(txHash: string, validUntil: number | null): Promise<ChainStatus> {
   if (import.meta.env.VITE_E2E_MOCK === "true") return mockChainStatus();
 
   const tx = await rpc.getTransaction(txHash);
   if (tx.status === "SUCCESS") return "success";
   if (tx.status === "FAILED") return "not_paid";
 
-  // A phone clock can be wrong, so allow a wide margin on both sides.
-  const marginSeconds = 600;
-  const signedAtSeconds = signedAt / 1000;
-  const windowClosed = tx.latestLedgerCloseTime > signedAtSeconds + PAYMENT_VALID_SECONDS + marginSeconds;
-  const historyCoversIt = tx.oldestLedgerCloseTime < signedAtSeconds - marginSeconds;
-  return windowClosed && historyCoversIt ? "not_paid" : "unknown";
+  const marginSeconds = 60;
+  if (validUntil === null || tx.latestLedgerCloseTime <= validUntil + marginSeconds) return "unknown";
+  if (tx.oldestLedgerCloseTime < validUntil - PAYMENT_VALID_SECONDS - marginSeconds) return "not_paid";
+
+  // Older than the RPC node remembers (about a week). Horizon keeps longer.
+  try {
+    const old = await horizon.transactions().transaction(txHash).call();
+    return old.successful ? "success" : "not_paid";
+  } catch (err) {
+    if (err instanceof NotFoundError) return "not_paid";
+    throw err;
+  }
 }
 
 /**
@@ -200,7 +233,7 @@ function mockPreparePayment(request: PaymentRequest): PreparedPayment {
 
       const orderRefHex = Array.from(request.orderRef, (b) => b.toString(16).padStart(2, "0")).join("");
       const hash = cfg.payTxHash ?? `e2e-mock-tx-${orderRefHex.slice(0, 16)}`;
-      onSigned?.(hash);
+      onSigned?.({ hash, validUntil: Math.floor(Date.now() / 1000) + PAYMENT_VALID_SECONDS });
       if (cfg.payRejected) throw new PaymentRejectedError();
       if (cfg.payUncertain) throw new PaymentUncertainError(hash);
       return { hash };

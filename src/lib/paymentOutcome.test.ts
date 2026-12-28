@@ -1,16 +1,20 @@
-import { Account, Asset, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Account, Asset, Keypair, Networks, NotFoundError, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // What the SDK's signAndSend does after the wallet signs, per test.
 let afterSigning: () => Promise<unknown>;
 let rpcStatus: Record<string, unknown>;
+let horizonAnswer: () => Promise<{ successful: boolean }>;
+let networkNow = Math.floor(Date.now() / 1000);
+let timeoutUsed = 0;
 
 vi.mock("@stellar/stellar-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@stellar/stellar-sdk")>()),
   contract: {
     Client: {
       from: async () => ({
-        pay: async () => ({
+        pay: async (_args: unknown, o: { timeoutInSeconds: number }) => ({
+          ...((timeoutUsed = o.timeoutInSeconds), {}),
           signAndSend: async (o: { signTransaction: (xdr: string) => Promise<unknown> }) => {
             await o.signTransaction("unsigned");
             return afterSigning();
@@ -23,7 +27,8 @@ vi.mock("@stellar/stellar-sdk", async (importOriginal) => ({
 vi.mock("./stellar", () => ({
   ROUTER_CONTRACT_ID: "C",
   stellarConfig: { networkPassphrase: "Test SDF Network ; September 2015", rpcUrl: "https://rpc.invalid" },
-  rpc: { getTransaction: async () => rpcStatus },
+  rpc: { getTransaction: async () => rpcStatus, getLatestLedger: async () => ({ closeTime: String(networkNow) }) },
+  horizon: { transactions: () => ({ transaction: () => ({ call: () => horizonAnswer() }) }) },
 }));
 
 const { checkOnChain, PAYMENT_VALID_SECONDS, payBill, PaymentRejectedError, PaymentUncertainError } = await import("./payment");
@@ -57,7 +62,7 @@ describe("payment outcome", () => {
       events.push("sent");
       return { getTransactionResponse: { status: "SUCCESS" } };
     };
-    const result = await payBill({ ...request, onSigned: (h) => events.push(h) });
+    const result = await payBill({ ...request, onSigned: (s) => events.push(s.hash) });
     expect(events).toEqual([HASH, "sent"]);
     expect(result.hash).toBe(HASH);
   });
@@ -93,29 +98,62 @@ describe("payment outcome", () => {
   });
 });
 
+describe("a phone with the wrong clock", () => {
+  it.each([
+    ["an hour slow", 3600],
+    ["an hour fast", -3600],
+  ])("%s still gets the normal validity window in network time", async (_name, behind) => {
+    networkNow = Math.floor(Date.now() / 1000) + behind;
+    await payBill(request);
+    expect(Math.abs(timeoutUsed - (PAYMENT_VALID_SECONDS + behind))).toBeLessThanOrEqual(2);
+    networkNow = Math.floor(Date.now() / 1000);
+  });
+
+  it("records the expiry from the signed transaction itself", async () => {
+    const signed: unknown[] = [];
+    await payBill({ ...request, onSigned: (s) => signed.push(s) });
+    expect(signed).toEqual([{ hash: HASH, validUntil: Number(tx.timeBounds!.maxTime) }]);
+  });
+});
+
 describe("checkOnChain", () => {
-  const signedAt = 1_800_000_000_000;
-  const at = (s: number) => signedAt / 1000 + s;
+  const validUntil = 1_800_000_000;
+  const notFound = (latest: number, oldest: number) => ({
+    status: "NOT_FOUND",
+    latestLedgerCloseTime: validUntil + latest,
+    oldestLedgerCloseTime: validUntil + oldest,
+  });
+
+  beforeEach(() => {
+    horizonAnswer = () => Promise.reject(new Error("must not be asked"));
+  });
 
   it("trusts a final status", async () => {
     rpcStatus = { status: "SUCCESS" };
-    expect(await checkOnChain(HASH, signedAt)).toBe("success");
+    expect(await checkOnChain(HASH, validUntil)).toBe("success");
     rpcStatus = { status: "FAILED" };
-    expect(await checkOnChain(HASH, signedAt)).toBe("not_paid");
+    expect(await checkOnChain(HASH, validUntil)).toBe("not_paid");
   });
 
   it("stays unknown while the payment could still land", async () => {
-    rpcStatus = { status: "NOT_FOUND", latestLedgerCloseTime: at(PAYMENT_VALID_SECONDS), oldestLedgerCloseTime: at(-9e5) };
-    expect(await checkOnChain(HASH, signedAt)).toBe("unknown");
+    rpcStatus = notFound(0, -9e5);
+    expect(await checkOnChain(HASH, validUntil)).toBe("unknown");
+    rpcStatus = notFound(9e5, -9e5);
+    expect(await checkOnChain(HASH, null)).toBe("unknown");
   });
 
-  it("is not_paid once the window has closed within retained history", async () => {
-    rpcStatus = { status: "NOT_FOUND", latestLedgerCloseTime: at(3600), oldestLedgerCloseTime: at(-9e5) };
-    expect(await checkOnChain(HASH, signedAt)).toBe("not_paid");
+  it("is not_paid once it expired within retained history", async () => {
+    rpcStatus = notFound(120, -9e5);
+    expect(await checkOnChain(HASH, validUntil)).toBe("not_paid");
   });
 
-  it("stays unknown when the node no longer holds that history", async () => {
-    rpcStatus = { status: "NOT_FOUND", latestLedgerCloseTime: at(9e5), oldestLedgerCloseTime: at(3600) };
-    expect(await checkOnChain(HASH, signedAt)).toBe("unknown");
+  it("asks Horizon when the RPC node no longer holds that history", async () => {
+    rpcStatus = notFound(9e5, 3600);
+    horizonAnswer = () => Promise.reject(new NotFoundError("Not Found", {} as never));
+    expect(await checkOnChain(HASH, validUntil)).toBe("not_paid");
+    horizonAnswer = async () => ({ successful: true });
+    expect(await checkOnChain(HASH, validUntil)).toBe("success");
+    horizonAnswer = () => Promise.reject(new Error("Failed to fetch"));
+    await expect(checkOnChain(HASH, validUntil)).rejects.toThrow();
   });
 });

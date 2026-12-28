@@ -499,7 +499,7 @@ test("a rejected payment says no money moved and can be retried with the same pr
   await reachConfirm(page, { payRejected: "1" });
   await fillAndContinue(page);
   await page.getByRole("button", { name: "Sign & pay" }).click();
-  await expect(page.getByText(/No money left your wallet/)).toBeVisible();
+  await expect(page.getByText(/the bill amount was not taken/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign & pay" })).toBeEnabled();
   expect(await pendingCount(page)).toBe(0);
   expect(pageErrors(page)).toEqual([]);
@@ -558,5 +558,21 @@ test("a brand-new wallet can get test XLM", async ({ page }) => {
   await page.getByRole("button", { name: "Get free test XLM" }).click();
   await expect(page.getByText("842.12 XLM")).toBeVisible();
   await expect(page.getByRole("button", { name: "Get free test XLM" })).toHaveCount(0);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("History shows the backend's status once it has settled a payment this browser still tracks", async ({ page }) => {
+  await reachConfirm(page);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 10_000 });
+  await page.evaluate((address) => {
+    const pending = { orderId: "order-e2e-1", txHash: "aa", address, billerName: "x", amountKobo: 1, validUntil: 1 };
+    localStorage.setItem("billsteady.pending.v1", JSON.stringify([pending]));
+  }, WALLET_ADDRESS);
+  await page.route("**/payment-orders", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([order({ status: "paid", onchainTxHash: "aa" })]) }),
+  );
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByRole("listitem")).toContainText("Test payment complete");
+  await expect(page.getByText(/Checking your payment/)).toHaveCount(0);
   expect(pageErrors(page)).toEqual([]);
 });

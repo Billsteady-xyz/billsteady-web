@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { listPending, type PendingPayment, removePending, savePending } from "./pending";
 
 const base: PendingPayment = {
-  orderId: "o1", txHash: "aa", address: "GA", billerName: "DStv", amountKobo: 100, signedAt: 1,
+  orderId: "o1", txHash: "aa", address: "GA", billerName: "DStv", amountKobo: 100, validUntil: 1,
 };
 
 describe("pending payments", () => {

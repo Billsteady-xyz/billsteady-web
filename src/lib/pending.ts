@@ -14,8 +14,9 @@ export interface PendingPayment {
   address: string;
   billerName: string;
   amountKobo: number;
-  /** ms epoch, when the wallet signed. */
-  signedAt: number;
+  /** When the signed transaction expires, in seconds of the NETWORK's time.
+   * Never the phone's clock, which can be wrong. Null if it has no expiry. */
+  validUntil: number | null;
 }
 
 function isPending(value: unknown): value is PendingPayment {
@@ -27,7 +28,7 @@ function isPending(value: unknown): value is PendingPayment {
     typeof v.address === "string" &&
     typeof v.billerName === "string" &&
     typeof v.amountKobo === "number" &&
-    typeof v.signedAt === "number"
+    (typeof v.validUntil === "number" || v.validUntil === null)
   );
 }
 

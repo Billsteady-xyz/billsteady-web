@@ -129,6 +129,6 @@ export function useStellarWallet() {
 }
 
 /** Starts downloading the wallet code early, so the tap that needs it is instant. */
-export function preloadWallet() {
-  getKit().catch(() => {});
+export async function preloadWallet(): Promise<void> {
+  await getKit();
 }

@@ -12,7 +12,7 @@ const { ApiError } = await import("./api");
 const { confirmPayment } = await import("./confirm");
 const { listPending, savePending } = await import("./pending");
 
-const payment = { orderId: "o", txHash: "aa", address: "GA", billerName: "DStv", amountKobo: 1, signedAt: 1 };
+const payment = { orderId: "o", txHash: "aa", address: "GA", billerName: "DStv", amountKobo: 1, validUntil: 1 };
 const lagging = () => new ApiError(400, "not found yet", "onchain_verification_failed");
 
 describe("confirmPayment", () => {

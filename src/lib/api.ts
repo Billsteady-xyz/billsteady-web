@@ -13,6 +13,7 @@
  * separate function at `/sep10-auth`.
  */
 import { formatStroops } from "./format";
+import { errorFields, fetchJson } from "./http";
 
 const FUNCTIONS_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 const API_BASE = `${FUNCTIONS_BASE}/api`;
@@ -77,10 +78,6 @@ function authHeaders(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}` };
 }
 
-/** Longer than the backend's own upstream timeouts, short enough that a
- * stalled 3G connection doesn't look like a frozen app. */
-const REQUEST_TIMEOUT_MS = 45_000;
-
 let onSessionRejected: ((token: string) => void) | null = null;
 
 /** Registers what to do when the backend says a session is no longer valid. */
@@ -89,38 +86,18 @@ export function setSessionRejectedHandler(handler: ((token: string) => void) | n
 }
 
 async function request<T>(path: string, init: RequestInit, token: string): Promise<T> {
-  // AbortController rather than AbortSignal.timeout: older Android WebViews
-  // and Safari 15 lack the latter.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      signal: controller.signal,
-      headers: { ...authHeaders(token), ...(init.headers ?? {}) },
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await fetchJson(`${API_BASE}${path}`, {
+    ...init,
+    headers: { ...authHeaders(token), ...(init.headers ?? {}) },
+  });
 
   if (res.status === 401) onSessionRejected?.(token);
 
   if (!res.ok) {
-    // The backend answers with { error, code }; show that rather than a
-    // bare "failed: 404", which tells a user nothing actionable.
-    let body: { error?: unknown; code?: unknown } | null = null;
-    try {
-      body = await res.json();
-    } catch {
-      // Non-JSON error body (proxy/HTML) — fall through to the status.
-    }
-    const message = typeof body?.error === "string" ? body.error : `Request failed (${res.status})`;
-    const code = typeof body?.code === "string" ? body.code : undefined;
-    throw new ApiError(res.status, message, code);
+    const { error, code } = errorFields(res.body);
+    throw new ApiError(res.status, error ?? "BillSteady is having a problem right now. Please try again.", code);
   }
-
-  return res.json() as Promise<T>;
+  return res.body as T;
 }
 
 export function fetchBillers(token: string): Promise<Biller[]> {

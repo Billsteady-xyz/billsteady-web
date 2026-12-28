@@ -43,7 +43,7 @@ export async function confirmPayment(
     }
   }
 
-  const chain = await checkOnChain(payment.txHash, payment.signedAt).catch(() => "unknown" as const);
+  const chain = await checkOnChain(payment.txHash, payment.validUntil).catch(() => "unknown" as const);
   if (chain === "not_paid") {
     removePending(payment.txHash);
     return { kind: "not_paid" };
