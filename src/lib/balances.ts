@@ -1,5 +1,6 @@
 import { NotFoundError } from "@stellar/stellar-sdk";
 import { decimalToStroops } from "./format";
+import { fetchJson, withTimeout } from "./http";
 import { horizon, USDC_ISSUER } from "./stellar";
 
 export interface WalletBalances {
@@ -13,6 +14,10 @@ export interface WalletBalances {
   usdc: bigint | null;
 }
 
+/** The SDK's Horizon client has no limit of its own: on a stalled connection
+ * the wallet screen would say "Loading…" forever. */
+const BALANCE_TIMEOUT_MS = 15_000;
+
 const BASE_RESERVE = 5_000_000n; // 0.5 XLM
 /** Comfortably above a pay() call's resource fee. */
 const FEE_ALLOWANCE = 5_000_000n;
@@ -20,7 +25,7 @@ const FEE_ALLOWANCE = 5_000_000n;
 /** Reads real balances for a connected account from Horizon. */
 export async function fetchBalances(address: string): Promise<WalletBalances> {
   try {
-    const account = await horizon.loadAccount(address);
+    const account = await withTimeout(horizon.loadAccount(address), BALANCE_TIMEOUT_MS);
     const native = account.balances.find((b) => b.asset_type === "native");
     const usdc = account.balances.find(
       (b) =>
@@ -55,6 +60,6 @@ export async function fetchBalances(address: string): Promise<WalletBalances> {
 
 /** Testnet only: asks Stellar's Friendbot for free test XLM. */
 export async function requestTestXlm(address: string): Promise<void> {
-  const res = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(address)}`);
+  const res = await fetchJson(`https://friendbot.stellar.org/?addr=${encodeURIComponent(address)}`);
   if (!res.ok) throw new Error("Could not get test XLM right now. Please try again in a minute.");
 }

@@ -625,3 +625,14 @@ test("a balance check that never answers doesn't block paying", async ({ page })
   await fillAndContinue(page);
   await expect(page.getByRole("button", { name: "Sign & pay" })).toBeEnabled({ timeout: 12_000 });
 });
+
+test("a balance that never loads becomes a message with a retry, not endless loading", async ({ page }) => {
+  let online = false;
+  await reachConfirm(page);
+  await page.route("**/accounts/**", (route) => (online ? route.fallback() : undefined)); // Never answered.
+  await page.getByRole("button", { name: "Wallet", exact: true }).click();
+  await expect(page.getByText(/taking too long/)).toBeVisible({ timeout: 20_000 });
+  online = true;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("842.12 XLM")).toBeVisible();
+});

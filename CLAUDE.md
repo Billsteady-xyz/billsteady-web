@@ -41,7 +41,7 @@ amber accent, warm cream background, large radii, soft colored shadows.
 ## Stack
 - React + Vite + TypeScript PWA, Tailwind v3
 - `@stellar/stellar-sdk`, Stellar Wallets Kit (JSR, mapped via `.npmrc`)
-- Vitest for unit tests; Playwright for E2E (`e2e/pay-bill.spec.ts`, 19 tests,
+- Vitest for unit tests; Playwright for E2E (`e2e/pay-bill.spec.ts`, 20 tests,
   see README's "End-to-end tests" section for what's real vs. mocked)
 
 ## Commands
@@ -79,7 +79,7 @@ partner/merchant-of-record, a legal opinion, a contract audit, and a
 mainnet router. See README.md's "Not verified" and "Why this is not ready
 for real users yet" sections before claiming live readiness.
 
-A real E2E suite exists (`pnpm test:e2e`, 19/19 passing) and caught two real
+A real E2E suite exists (`pnpm test:e2e`, 20/20 passing) and caught two real
 bugs along the way: `sep10.ts`'s `requestChallenge` crashed on the default
 empty `VITE_API_BASE_URL` (`new URL()` with no base), and nothing caught a
 SEP-10 failure after a successful wallet connect, leaving users stuck with
