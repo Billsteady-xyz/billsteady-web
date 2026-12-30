@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { fetchPaymentHistory, formatAssetAmount, type PaymentOrder } from "../lib/api";
+import { fetchPaymentHistory, formatAssetAmount, notifyOnchainPayment, type PaymentOrder } from "../lib/api";
+import { TokenCard } from "../components/TokenCard";
 import { errorText } from "../lib/errorText";
 import { formatKobo } from "../lib/format";
 import { explorerTxUrl, IS_TESTNET } from "../lib/network";
@@ -21,7 +22,15 @@ export function HistoryScreen({ token, address }: { token: string; address: stri
   const load = useCallback(async () => {
     setError(null);
     try {
-      setOrders(await fetchPaymentHistory(token));
+      const list = await fetchPaymentHistory(token);
+      setOrders(list);
+      // The biller had not answered. Asking makes the backend check again, and
+      // cannot pay twice. A failure is fine: the status shown is still true.
+      for (const o of list) {
+        if (o.status !== "paying" || !o.onchainTxHash) continue;
+        const latest = await notifyOnchainPayment(token, { orderId: o.id, txHash: o.onchainTxHash }).catch(() => null);
+        if (latest) setOrders((now) => now?.map((x) => (x.id === latest.id ? latest : x)) ?? null);
+      }
     } catch (err) {
       setError(errorText(err, "Could not load your payments."));
     }
@@ -87,34 +96,37 @@ export function HistoryScreen({ token, address }: { token: string; address: stri
         </li>
       ))}
       {payments.map((order) => (
-        <li key={order.id} className="card flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-stone-800">{order.billerName}</p>
-            <p className="truncate text-xs text-stone-600">
-              {order.customerRef} ·{" "}
-              {new Date(order.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
-            </p>
-            <p className="mt-1 text-xs font-semibold text-stone-700">
-              {STATUS_LABEL[order.status]}
-            </p>
-            {order.status === "failed" && order.failureReason && (
-              <p className="mt-1 text-xs text-red-600">{order.failureReason}</p>
-            )}
-            {order.onchainTxHash && (
-              <a
-                href={explorerTxUrl(order.onchainTxHash)}
-                target="_blank"
-                rel="noreferrer"
-                className="btn-link mt-1 inline-block py-1 text-xs"
-              >
-                View transaction
-              </a>
-            )}
+        <li key={order.id} className="card">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-stone-800">{order.billerName}</p>
+              <p className="truncate text-xs text-stone-600">
+                {order.customerRef} ·{" "}
+                {new Date(order.createdAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
+              </p>
+              <p className="mt-1 text-xs font-semibold text-stone-700">
+                {STATUS_LABEL[order.status]}
+              </p>
+              {order.status === "failed" && order.failureReason && (
+                <p className="mt-1 text-xs text-red-600">{order.failureReason}</p>
+              )}
+              {order.onchainTxHash && (
+                <a
+                  href={explorerTxUrl(order.onchainTxHash)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-link mt-1 inline-block py-1 text-xs"
+                >
+                  View transaction
+                </a>
+              )}
+            </div>
+            <div className="flex-none text-right">
+              <p className="text-sm font-bold tabular-nums text-stone-900">{formatKobo(order.amountKobo)}</p>
+              <p className="text-xs text-stone-600">{formatAssetAmount(order)}</p>
+            </div>
           </div>
-          <div className="flex-none text-right">
-            <p className="text-sm font-bold tabular-nums text-stone-900">{formatKobo(order.amountKobo)}</p>
-            <p className="text-xs text-stone-600">{formatAssetAmount(order)}</p>
-          </div>
+          <TokenCard order={order} />
         </li>
       ))}
     </ul>

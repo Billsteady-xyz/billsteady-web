@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatKobo, formatStroops, nairaInputToKobo, decimalToStroops, formatBalance } from "./format";
+import { formatKobo, formatStroops, nairaInputToKobo, decimalToStroops, formatBalance, formatToken } from "./format";
 
 describe("formatKobo", () => {
   it("formats a whole-naira amount with the naira symbol and thousands separators", () => {
@@ -65,5 +65,13 @@ describe("balances", () => {
     expect(formatBalance(1205000000n)).toBe("120.5");
     expect(formatBalance(99999n)).toBe("0");
     expect(formatBalance(12_345_0000000n)).toBe("12,345");
+  });
+});
+
+describe("formatToken", () => {
+  it("groups a meter token in fours, and leaves anything else alone", () => {
+    expect(formatToken("26362054405982757802")).toBe("2636 2054 4059 8275 7802");
+    expect(formatToken("2636-2054-4059")).toBe("2636 2054 4059");
+    expect(formatToken("PIN: 12AB")).toBe("PIN: 12AB");
   });
 });

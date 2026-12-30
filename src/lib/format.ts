@@ -9,6 +9,12 @@ export function formatKobo(amountKobo: number): string {
   return naira.format(Math.round(amountKobo) / 100);
 }
 
+/** A prepaid meter token in groups of four, the way meters and receipts show it. */
+export function formatToken(token: string): string {
+  const digits = token.replace(/[\s-]/g, "");
+  return /^\d+$/.test(digits) ? digits.replace(/(\d{4})(?=\d)/g, "$1 ") : token;
+}
+
 /** Converts a naira input string (user typing, may have commas) to integer kobo. Negative/invalid -> 0. */
 export function nairaInputToKobo(input: string): number {
   const n = Number(input.replace(/,/g, ""));

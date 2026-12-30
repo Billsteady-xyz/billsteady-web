@@ -20,6 +20,7 @@ const API_BASE = `${FUNCTIONS_BASE}/api`;
 
 export type AssetCode = "XLM" | "USDC";
 export type BillerCategory = "electricity" | "airtime" | "data" | "cable" | "school";
+export type MeterType = "prepaid" | "postpaid";
 export type PaymentStatus = "quote" | "funded" | "paying" | "paid" | "failed" | "refunded";
 
 export interface Biller {
@@ -40,6 +41,8 @@ export interface BillVerification {
   /** Null for services VTpass doesn't price at verification time (e.g.
    * prepaid electricity) — the payer then chooses the amount. */
   amountKobo: number | null;
+  /** The least this meter accepts, when the biller says. */
+  minAmountKobo?: number | null;
 }
 
 export interface PaymentOrder {
@@ -59,6 +62,10 @@ export interface PaymentOrder {
   onchainTxHash: string | null;
   providerRef: string | null;
   failureReason: string | null;
+  meterType?: MeterType | null;
+  /** What to type into a prepaid meter, once the order is paid. */
+  token?: string | null;
+  units?: string | null;
   createdAt: string;
   expiresAt: string;
 }
@@ -106,7 +113,7 @@ export function fetchBillers(token: string): Promise<Biller[]> {
 
 export function verifyBill(
   token: string,
-  args: { billerId: string; customerRef: string },
+  args: { billerId: string; customerRef: string; meterType?: MeterType },
 ): Promise<BillVerification> {
   return request<BillVerification>(
     "/bills/verify",
@@ -124,6 +131,10 @@ export function createQuote(
   args: {
     billerId: string;
     customerRef: string;
+    /** Electricity only. */
+    meterType?: MeterType;
+    /** Electricity only: a Nigerian number for this meter. */
+    phone?: string;
     amountKobo: number;
     assetCode: AssetCode;
     stellarAddress: string;
