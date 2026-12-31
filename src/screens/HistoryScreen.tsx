@@ -126,6 +126,15 @@ export function HistoryScreen({ token, address }: { token: string; address: stri
               <p className="text-xs text-stone-600">{formatAssetAmount(order)}</p>
             </div>
           </div>
+          {order.refundTxHashes?.map((hash) => (
+            <p key={hash} className="mt-1 text-xs text-stone-700">
+              {/* On a bill that was paid, this is an extra payment returned. */}
+              {order.status === "refunded" ? "Your money was sent back. " : "An extra payment was sent back. "}
+              <a href={explorerTxUrl(hash)} target="_blank" rel="noreferrer" className="btn-link inline-block py-1">
+                View refund
+              </a>
+            </p>
+          ))}
           <TokenCard order={order} />
         </li>
       ))}

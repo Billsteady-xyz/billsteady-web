@@ -66,6 +66,8 @@ export interface PaymentOrder {
   /** What to type into a prepaid meter, once the order is paid. */
   token?: string | null;
   units?: string | null;
+  /** Transactions that returned money for this order. */
+  refundTxHashes?: string[];
   createdAt: string;
   expiresAt: string;
 }

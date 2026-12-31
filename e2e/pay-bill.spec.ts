@@ -674,3 +674,24 @@ test("airtime asks for no meter type or second phone number", async ({ page }) =
   await page.getByLabel("Phone number").fill("0803 123 4567");
   await expect(page.getByRole("button", { name: "Continue" })).toBeEnabled();
 });
+
+test("History links to the transaction that returned the money", async ({ page }) => {
+  await mockCommonBackend(page, { walletAddress: WALLET_ADDRESS });
+  const refund = "cd".repeat(32);
+  await page.route("**/payment-orders", (route) =>
+    route.fulfill({
+      json: [
+        order({ status: "refunded", onchainTxHash: "ab".repeat(32), refundTxHashes: [refund] }),
+        order({ id: "order-e2e-2", status: "paid", onchainTxHash: "ef".repeat(32), refundTxHashes: [] }),
+      ],
+    })
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect wallet" }).click();
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByText("Your money was sent back.")).toBeVisible();
+  const link = page.getByRole("link", { name: "View refund" });
+  await expect(link).toHaveCount(1);
+  expect(await link.getAttribute("href")).toContain(refund);
+  expect(pageErrors(page)).toEqual([]);
+});
