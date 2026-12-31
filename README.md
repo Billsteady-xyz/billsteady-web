@@ -16,8 +16,7 @@ Try it (Stellar testnet, free test money): https://billsteady-web.vercel.app
 
 Prepaid meters in Nigeria run on a 20-digit token. When someone abroad pays for
 family at home, the token goes to the payer, who has to pass it on while the
-house sits in the dark. BillSteady sends it to the person standing at the meter,
-and never holds the money in between.
+house sits in the dark. BillSteady sends it to the person standing at the meter.
 
 ## Try it in three minutes
 
@@ -58,9 +57,13 @@ Or skip the link and pay a bill directly from **Pay a bill**.
  asks with S ◄──────────────────────────────────────────────── token
 ```
 
-- **Never holds the money in a contract or account of its own mid-payment.**
-  `pay()` moves XLM or USDC straight from the payer to the biller's registered
-  settlement address. Changing that address takes 2 of 3 signers.
+- **No keys, no deposits, no balance in the contract.** `pay()` moves XLM or USDC
+  from the payer to the biller's registered settlement address in one transfer,
+  and only the payer's own signature can start it. Changing that address takes
+  2 of 3 signers.
+- **You still trust whoever owns the settlement address** from the moment you pay
+  until the bill is bought. On testnet that is a test account of ours. For real
+  money it has to be a licensed partner's.
 - **The chain is the proof, not the browser.** The backend ignores what the
   client claims and reads the contract event itself. The bill is bought only
   after that.
