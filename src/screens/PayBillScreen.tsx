@@ -5,6 +5,7 @@ import {
   type Biller,
   type BillerCategory,
   type BillVerification,
+  type MeterType,
   type PaymentOrder,
   createQuote,
   fetchBillers,
@@ -24,6 +25,7 @@ import { type PendingPayment, removePending, savePending } from "../lib/pending"
 import { stellarConfig, USDC_ISSUER } from "../lib/stellar";
 import { preloadWallet } from "../lib/wallet";
 import { WarningIcon } from "../components/icons";
+import { TokenCard } from "../components/TokenCard";
 
 type Step = "pick" | "amount" | "verifying" | "quoting" | "confirm" | "paying" | "confirming" | "settled" | "unconfirmed";
 
@@ -79,6 +81,8 @@ export function PayBillScreen({
   const [balances, setBalances] = useState<WalletBalances | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState("");
   const [customerRef, setCustomerRef] = useState("");
+  const [meterType, setMeterType] = useState<MeterType>("prepaid");
+  const [phone, setPhone] = useState("");
   const [chosenAsset, setChosenAsset] = useState<AssetCode | null>(null);
   const [amountInput, setAmountInput] = useState("");
   const [verification, setVerification] = useState<BillVerification | null>(null);
@@ -200,6 +204,9 @@ export function PayBillScreen({
     };
   }, [awaitingTap, quote, address, prepareAttempt]);
 
+  const biller = billers?.find((b) => b.serviceId === selectedServiceId) ?? null;
+  const isElectricity = biller?.category === "electricity";
+
   const createQuoteFor = useCallback(
     async (v: BillVerification, amountKobo: number, assetCode: AssetCode, backTo: Step) => {
       setStep("quoting");
@@ -208,6 +215,7 @@ export function PayBillScreen({
         const order = await createQuote(token, {
           billerId: v.billerId,
           customerRef: v.customerRef,
+          ...(isElectricity ? { meterType, phone: phone.trim() } : {}),
           amountKobo,
           assetCode,
           stellarAddress: address,
@@ -220,10 +228,8 @@ export function PayBillScreen({
         setStep(backTo);
       }
     },
-    [token, address],
+    [token, address, isElectricity, meterType, phone],
   );
-
-  const biller = billers?.find((b) => b.serviceId === selectedServiceId) ?? null;
 
   async function handleVerify(e: React.FormEvent) {
     e.preventDefault();
@@ -235,7 +241,11 @@ export function PayBillScreen({
     setStep("verifying");
     setErrorMessage(null);
     try {
-      const v = await verifyBill(token, { billerId: biller.serviceId, customerRef: ref });
+      const v = await verifyBill(token, {
+        billerId: biller.serviceId,
+        customerRef: ref,
+        ...(isElectricity ? { meterType } : {}),
+      });
       setVerification(v);
 
       if (v.amountKobo === null) {
@@ -257,6 +267,10 @@ export function PayBillScreen({
     const amountKobo = nairaInputToKobo(amountInput);
     if (amountKobo <= 0) {
       setErrorMessage("Enter the amount you want to pay, in naira.");
+      return;
+    }
+    if (verification.minAmountKobo && amountKobo < verification.minAmountKobo) {
+      setErrorMessage(`The smallest amount this meter accepts is ${formatKobo(verification.minAmountKobo)}.`);
       return;
     }
     // The amount may differ from the last attempt's.
@@ -344,6 +358,7 @@ export function PayBillScreen({
     setUnconfirmed(null);
     setAmountInput("");
     setCustomerRef("");
+    setPhone("");
   }
 
   /** Back to the form with everything the user typed still there. */
@@ -573,6 +588,44 @@ export function PayBillScreen({
           maxLength={40}
         />
       </label>
+      {isElectricity && (
+        <>
+          <fieldset>
+            <legend className="text-sm text-stone-700">Meter type</legend>
+            <div className="mt-1 flex gap-2">
+              {(["prepaid", "postpaid"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={meterType === t}
+                  onClick={() => setMeterType(t)}
+                  className={`min-h-11 flex-1 rounded-lg border py-2 text-sm font-semibold ${
+                    meterType === t ? "border-brand-600 bg-brand-50 text-brand-700" : "border-stone-300 text-stone-600"
+                  }`}
+                >
+                  {t === "prepaid" ? "Prepaid" : "Postpaid"}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <label className="block text-sm text-stone-700">
+            Nigerian phone number
+            <input
+              className="field"
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              autoComplete="off"
+              maxLength={24}
+              placeholder="e.g. 0803 123 4567"
+              aria-describedby="phone-hint"
+            />
+            <span id="phone-hint" className="mt-1 block text-xs text-stone-600">
+              Someone at the home. The electricity company may text this number.
+            </span>
+          </label>
+        </>
+      )}
       <fieldset>
         <legend className="text-sm text-stone-700">Pay with</legend>
         <div className="mt-1 flex gap-2">
@@ -601,7 +654,7 @@ export function PayBillScreen({
           </p>
         )}
       </fieldset>
-      <button type="submit" disabled={!customerRef.trim()} className="btn-primary w-full">
+      <button type="submit" disabled={!customerRef.trim() || (isElectricity && !phone.trim())} className="btn-primary w-full">
         Continue
       </button>
     </form>
@@ -659,6 +712,7 @@ function SettledView({ order, onDone }: { order: PaymentOrder; onDone: () => voi
     <div role="status" className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
       <h2 className="text-xl font-bold text-stone-900">{view.title}</h2>
       <p className="mt-2 max-w-xs text-sm text-stone-600">{view.body}</p>
+      <TokenCard order={order} />
       {order.onchainTxHash && <TransactionLink hash={order.onchainTxHash} />}
       <button type="button" onClick={onDone} className="btn-primary mt-6 px-6">
         Pay another bill

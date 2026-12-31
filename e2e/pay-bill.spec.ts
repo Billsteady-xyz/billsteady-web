@@ -137,6 +137,7 @@ test("connect wallet, see balances, pay a bill, see it in history", async ({ pag
   // Pay a bill: verify -> server quote -> confirm -> sign & pay -> settled.
   await page.getByRole("button", { name: "Pay a bill" }).click();
   await page.getByLabel("Meter number").fill("04521");
+  await page.getByLabel("Nigerian phone number").fill("0803 123 4567");
   await page.getByRole("button", { name: "Continue" }).click();
 
   await expect(page.getByText("Ikeja Electric (DisCo)")).toBeVisible();
@@ -151,6 +152,8 @@ test("connect wallet, see balances, pay a bill, see it in history", async ({ pag
   expect(quoteRequestBody).toMatchObject({
     billerId: "ikeja-electric",
     customerRef: "04521",
+    meterType: "prepaid",
+    phone: "0803 123 4567",
     amountKobo: 1850000,
     assetCode: "USDC",
     stellarAddress: WALLET_ADDRESS,
@@ -219,6 +222,7 @@ test("a biller with no verified amount asks the payer for one, and the quote use
   await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 10_000 });
 
   await page.getByLabel("Meter number").fill("04521");
+  await page.getByLabel("Nigerian phone number").fill("0803 123 4567");
   await page.getByRole("button", { name: "Continue" }).click();
 
   // Not a dead end: the amount step is offered instead of failing.
@@ -280,6 +284,7 @@ test("a recorded settlement failure says the payment was received and a refund i
   await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 10_000 });
 
   await page.getByLabel("Meter number").fill("04521");
+  await page.getByLabel("Nigerian phone number").fill("0803 123 4567");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Sign & pay" }).click();
 
@@ -307,6 +312,8 @@ test("a bill verification failure shows an honest error, not a silent hang", asy
   await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 10_000 });
 
   await page.getByLabel("Meter number").fill("00000-does-not-exist");
+
+  await page.getByLabel("Nigerian phone number").fill("0803 123 4567");
   await page.getByRole("button", { name: "Continue" }).click();
 
   // The backend's own message, back on the form with what the user typed
@@ -452,6 +459,7 @@ async function reachConfirm(page: Page, cfg: Record<string, string> = {}, backen
 
 async function fillAndContinue(page: Page) {
   await page.getByLabel("Meter number").fill("045 21");
+  await page.getByLabel("Nigerian phone number").fill("0803 123 4567");
   await page.getByRole("button", { name: "Continue" }).click();
 }
 
@@ -635,4 +643,34 @@ test("a balance that never loads becomes a message with a retry, not endless loa
   online = true;
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("842.12 XLM")).toBeVisible();
+});
+
+test("an unclear biller answer is followed up from History, which then shows the token", async ({ page }) => {
+  await mockCommonBackend(page, { walletAddress: WALLET_ADDRESS });
+  const paying = order({ status: "paying", meterType: "prepaid", onchainTxHash: "ab".repeat(32) });
+  let asked = 0;
+  await page.route("**/payment-orders", (route) => route.fulfill({ json: [paying] }));
+  await page.route("**/payment-orders/*/onchain-confirmed", (route) => {
+    asked++;
+    return route.fulfill({ json: { ...paying, status: "paid", token: "26362054405982757802", units: "79.9 kWh" } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect wallet" }).click();
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByText("2636 2054 4059 8275 7802")).toBeVisible();
+  await expect(page.getByText("79.9 kWh")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy token" })).toBeVisible();
+  expect(asked).toBeLessThanOrEqual(2); // React strict mode loads twice in dev
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("airtime asks for no meter type or second phone number", async ({ page }) => {
+  await mockCommonBackend(page, { walletAddress: WALLET_ADDRESS });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect wallet" }).click();
+  await page.getByLabel("Biller").selectOption("mtn");
+  await expect(page.getByText("Meter type")).toHaveCount(0);
+  await expect(page.getByLabel("Nigerian phone number")).toHaveCount(0);
+  await page.getByLabel("Phone number").fill("0803 123 4567");
+  await expect(page.getByRole("button", { name: "Continue" })).toBeEnabled();
 });
