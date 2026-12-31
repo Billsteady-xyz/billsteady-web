@@ -59,7 +59,7 @@ async function mockBackend(page: Page, server: Server) {
 
 async function makeLink(mum: Page): Promise<string> {
   await mum.goto("/");
-  await mum.getByRole("button", { name: "No wallet? Ask someone to pay for your light" }).click();
+  await mum.getByRole("button", { name: "Ask someone to pay" }).click();
   await mum.getByLabel("Meter number").fill("4501 2345 678");
   await mum.getByLabel(/How much/).fill("5,000");
   await mum.getByLabel("Your phone number").fill("0803 123 4567");
@@ -97,7 +97,10 @@ test("Mum asks, her daughter pays, and the token appears on Mum's phone", async 
   await expect(daughter.getByText("asks you to pay")).toHaveCount(0);
 
   // Mum closed the page meanwhile. The same phone still finds it.
-  await mum.reload();
+  // She comes back to the front page, not to the page she left.
+  await mum.goto("about:blank");
+  await mum.goto("/");
+  await mum.getByRole("button", { name: "See my request" }).click();
   await expect(mum.getByRole("heading", { name: "Light has been paid for" })).toBeVisible();
   await expect(mum.getByText("1234 5678 9012 3456 7890")).toBeVisible();
 

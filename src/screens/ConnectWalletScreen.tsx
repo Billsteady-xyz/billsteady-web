@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { LockIcon, WalletIcon } from "../components/icons";
+import { loadMyAsk } from "../lib/ask";
 import { IS_TESTNET } from "../lib/network";
 import { preloadWallet } from "../lib/wallet";
 
@@ -24,7 +25,9 @@ export function ConnectWalletScreen({
   error: string | null;
 }) {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+    <>
+    {onAsk && !awaitingApproval && <AskFirst onAsk={onAsk} />}
+    <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
       <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
         <WalletIcon className="h-8 w-8" />
       </div>
@@ -44,11 +47,6 @@ export function ConnectWalletScreen({
           <button type="button" onClick={onConnect} disabled={connecting} className="btn-primary mt-6 px-7">
             {connecting ? "Connecting…" : "Connect wallet"}
           </button>
-          {onAsk && (
-            <button type="button" onClick={onAsk} className="btn-link mt-3 min-h-11 text-sm">
-              No wallet? Ask someone to pay for your light
-            </button>
-          )}
         </>
       )}
       {error && (
@@ -69,6 +67,26 @@ export function ConnectWalletScreen({
         </p>
       )}
     </div>
+    </>
+  );
+}
+
+/** Whoever needs the light comes first, and the way back to a request they
+ * already sent: they were told the token would be here. */
+function AskFirst({ onAsk }: { onAsk: () => void }) {
+  const [sent] = useState(() => loadMyAsk() !== null);
+  return (
+    <section aria-label="Ask for light" className="card m-4 mb-0 border-l-4 border-l-sunrise-500">
+      <h2 className="text-lg font-bold text-stone-900">{sent ? "You asked for light" : "Need light at home?"}</h2>
+      <p className="mt-1 text-sm text-stone-600">
+        {sent
+          ? "See if it has been paid, and get your token."
+          : "Send a link to family abroad. They pay, and the token comes to your phone. You need no wallet."}
+      </p>
+      <button type="button" onClick={onAsk} className="btn-primary mt-3 w-full">
+        {sent ? "See my request" : "Ask someone to pay"}
+      </button>
+    </section>
   );
 }
 

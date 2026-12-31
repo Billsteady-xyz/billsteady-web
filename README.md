@@ -22,8 +22,7 @@ house sits in the dark. BillSteady sends it to the person standing at the meter.
 
 You need no Nigerian meter and no wallet install.
 
-1. **The person at home.** Open the site and tap **No wallet? Ask someone to pay
-   for your light**. Use any 11 digits as the meter, `0803 123 4567` as the
+1. **The person at home.** Open the site and tap **Ask someone to pay**. Use any 11 digits as the meter, `0803 123 4567` as the
    phone, and any amount from ₦50. Tap **Copy the link**.
 2. **The person who pays.** Open the link in another browser or a private window.
    Connect a wallet: [Albedo](https://albedo.link) works in the browser with
