@@ -15,7 +15,7 @@ reasoning. The old planner UI (PlannerScreen/BillsScreen/AskForTimeScreen,
 `planner.ts`) has been removed entirely, not extended.
 
 **Built:**
-- Wallet connect via Stellar Wallets Kit (Freighter, Lobstr, xBull, Albedo,
+- Wallet connect via Stellar Wallets Kit (Varial, formerly Freighter; Lobstr, xBull, Albedo,
   Rabet — hand-picked, not the kit's full default set; see `src/lib/wallet.ts`
   for why) and SEP-10 Web Authentication (client side) against
   `billsteady-backend`'s `sep10-auth` function.
@@ -35,20 +35,32 @@ reasoning. The old planner UI (PlannerScreen/BillsScreen/AskForTimeScreen,
   "Payment received" plus "a refund is owed", never "Paid". An `unconfirmed`
   result keeps the tx hash and tells the user not to pay twice.
 - Code-split so the initial bundle (before connecting a wallet) stays
-  **~49KB gzip** — under this product's 200KB first-load budget. The
+  **~53KB gzip** — under this product's 200KB first-load budget. The
   heavy pieces (`@stellar/stellar-sdk`, the wallet connector SDKs) only
   load once the user taps "Connect wallet," not before. This needed real
   restructuring, not just hoping Vite would tree-shake it away — see
   `src/App.tsx`'s `lazy()` screen imports and `src/lib/wallet.ts`'s
   dynamic-imported kit.
 
-**Genuinely verified:** 12/12 Vitest tests, clean typecheck/lint, clean
-production build, 7/7 Playwright E2E tests (see "End-to-end tests" below),
+**Genuinely verified:** 58/58 Vitest tests, clean typecheck/lint, clean
+production build, 20/20 Playwright E2E tests (see "End-to-end tests" below),
 smoke-tested (`vite preview` + curl) that the built app serves correctly.
 The API client, request payloads, response types and UI status handling are
 reconciled against `billsteady-backend`'s `README.md` and its
 `supabase/functions/_shared/api-handler.ts`, and `pay()` against
 `billsteady-contracts`' `router/` interface — not inferred from docs alone.
+
+**Exercised for real on 2026-12-28 (testnet, local backend):** the production
+build in Chrome with nothing mocked in the app, against a local Postgres +
+PostgREST + Edge Functions stack, live Soroban RPC and the deployed router.
+Covered: sign-in, funding from Friendbot, a paid bill, a declined signature,
+a tab closed right after signing, and a confirmation that never reached the
+backend. The wallet was a scripted stand-in for the Rabet extension. Real
+Albedo was only opened and closed, never used to sign.
+
+This is how two money bugs were found that every mocked test had missed:
+`payBill` used Node's `Buffer`, so every browser payment failed; and a
+timeout after signing said "Payment failed", inviting a second payment.
 
 **Two real bugs were found and fixed while building the E2E suite — not
 hypothetical, both would have shipped silently:**
@@ -72,19 +84,10 @@ occurred during each flow, not by any unit test — see the comment at the
 top of `e2e/pay-bill.spec.ts`.
 
 **Not verified, stated plainly:**
-- No real wallet browser extension in this environment to click through
-  the actual connect → sign-challenge → sign-payment flow with a real
-  Freighter/Lobstr/etc. The E2E suite proves the UI's state machine and
-  API-calling logic work correctly through a test-only mock seam (see
-  below) — it does not prove a real wallet extension behaves the same way.
-- The API contract is reconciled against `billsteady-backend`'s source,
-  but it has not been exercised against a **deployed** Supabase project
-  (no provisioned project, no `supabase start` on this machine). That
-  leaves these specifically unproven:
-  - live PostgREST query/filter syntax behind `supabase-db.ts`;
-  - Supabase's acceptance of the self-issued SEP-10 JWT at the Edge
-    Function gateway;
-  - real VTpass verification responses (no sandbox account yet).
+- No payment signed with a real wallet extension or with Albedo's own
+  window in this round, and nothing on a physical phone.
+- The current code has not run against the **deployed** Supabase project,
+  and real VTpass verification responses are unseen (no sandbox account).
 - `VITE_ROUTER_CONTRACT_ID` and `VITE_USDC_ISSUER` have verified testnet
   defaults in `src/lib/stellar.ts`; there is deliberately no mainnet
   router default because no mainnet deployment exists yet.
@@ -129,13 +132,14 @@ pnpm build      # production build
 
 ## End-to-end tests
 
-`pnpm test:e2e` runs 7 real Playwright tests against a built + previewed
+`pnpm test:e2e` runs 20 Playwright tests against a built + previewed
 app: the full connect → balances → pick a bill → verify → server quote →
 sign & pay → history flow; the amount-required path for a biller that
 cannot price at verification; a recorded settlement failure (asserting the
 UI says "Payment received"/refund owed and never "Paid"); a bill-verification
 failure; a retryable biller-catalogue failure; a wallet-connect failure;
-and a SEP-10 challenge that fails real validation — each asserting the UI
+a SEP-10 challenge that fails real validation; and lost, uncertain, rejected
+and interrupted payments, expired sessions, popup wallets and new wallets — each asserting the UI
 shows something honest and that no uncaught page error occurred (see the
 two bugs above, both caught exactly this way).
 
@@ -161,7 +165,7 @@ backend in this environment:
 - **Mocked via network interception**: the backend API
   (`src/lib/api.ts`'s endpoints — biller catalogue, bill verification,
   quotes, settlement, history) and Horizon account balances are mocked with
-  `page.route`, since `billsteady-backend` is not deployed anywhere yet.
+  `page.route`, so the suite needs no running backend.
   The mocks return the exact shapes the backend's handler produces, and the
   suite asserts the request payloads too (no client `orderRefHex`; the
   quote's stroop amount and on-chain biller id reach `pay()` unchanged).

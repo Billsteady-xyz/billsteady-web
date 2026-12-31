@@ -29,3 +29,19 @@ export function formatStroops(stroops: string | bigint): string {
   const fraction = (value % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
   return fraction ? `${whole}.${fraction}` : `${whole}`;
 }
+
+/** Parses a Stellar decimal string ("842.1234567") to stroops without floats. */
+export function decimalToStroops(value: string): bigint {
+  const match = /^(\d+)(?:\.(\d{1,7}))?$/.exec(value);
+  if (!match) throw new Error(`not a Stellar amount: ${value}`);
+  return BigInt(match[1]) * 10_000_000n + BigInt((match[2] ?? "").padEnd(7, "0"));
+}
+
+/** A balance for display: at most two decimals, rounded DOWN so the app never
+ * shows more money than the wallet has. */
+export function formatBalance(stroops: bigint): string {
+  const hundredths = stroops / 100_000n;
+  const whole = (hundredths / 100n).toLocaleString("en-NG");
+  const fraction = (hundredths % 100n).toString().padStart(2, "0").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
+}

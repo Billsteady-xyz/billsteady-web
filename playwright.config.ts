@@ -24,7 +24,7 @@ export default defineConfig({
     command: "pnpm build && pnpm preview --port 4176",
     url: "http://localhost:4176",
     reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
+    timeout: 180_000, // the build is slow on a busy machine
     env: {
       // VITE_* vars are baked into the build at build time (not runtime),
       // so this is the one place that matters - the build step inside the

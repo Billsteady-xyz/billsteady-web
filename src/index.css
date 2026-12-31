@@ -1,9 +1,30 @@
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("./assets/plus-jakarta-sans-subset.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0, U+00A9, U+00B7, U+00D7, U+2013, U+2014, U+2018, U+2019, U+201C, U+201D, U+2022,
+    U+2026, U+20A6, U+2190, U+2192, U+2197, U+2248;
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 body {
   @apply bg-cream text-stone-900;
+}
+
+:focus-visible {
+  outline: 3px solid #0f766e;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }
 
 /* Real device size, not the static viewport unit, which iOS/Android resize
@@ -24,5 +45,19 @@ select {
 @layer components {
   .card {
     @apply rounded-xl border border-gray-100 bg-white p-4 shadow-sm;
+  }
+
+  /* brand-700, not 600: white text needs it to reach WCAG AA contrast.
+     44px is the smallest comfortable touch target. */
+  .btn-primary {
+    @apply min-h-11 rounded-full bg-brand-700 py-2.5 text-sm font-bold text-white shadow-soft transition-transform active:scale-95 disabled:opacity-60;
+  }
+
+  .field {
+    @apply mt-1 min-h-11 w-full rounded-lg border border-stone-300 p-2.5;
+  }
+
+  .btn-link {
+    @apply font-semibold text-brand-700 underline underline-offset-2 disabled:opacity-60;
   }
 }

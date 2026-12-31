@@ -130,9 +130,9 @@ test("connect wallet, see balances, pay a bill, see it in history", async ({ pag
   await expect(page.getByRole("option", { name: "MTN airtime" })).toBeAttached();
 
   // Wallet tab: real balances rendered from the mocked Horizon response.
-  await page.getByRole("button", { name: "Wallet" }).click();
+  await page.getByRole("button", { name: "Wallet", exact: true }).click();
   await expect(page.getByText("842.12 XLM")).toBeVisible();
-  await expect(page.getByText("120.5 USDC")).toBeVisible();
+  await expect(page.getByText("120.5 USDC", { exact: true })).toBeVisible();
 
   // Pay a bill: verify -> server quote -> confirm -> sign & pay -> settled.
   await page.getByRole("button", { name: "Pay a bill" }).click();
@@ -161,7 +161,8 @@ test("connect wallet, see balances, pay a bill, see it in history", async ({ pag
 
   await page.getByRole("button", { name: "Sign & pay" }).click();
 
-  await expect(page.getByRole("heading", { name: "Paid" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("heading", { name: "Test payment complete" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/was not really paid/)).toBeVisible();
   await expect(page.getByText(EXPECTED_TX_HASH)).toBeVisible();
 
   // The contract was called with the server quote's exact stroops and the
@@ -173,8 +174,9 @@ test("connect wallet, see balances, pay a bill, see it in history", async ({ pag
 
   // History: the payment shows up.
   await page.getByRole("button", { name: "History" }).click();
-  await expect(page.getByText("Ikeja Electric (DisCo)")).toBeVisible();
-  await expect(page.getByText("Paid")).toBeVisible();
+  const entry = page.getByRole("listitem");
+  await expect(entry).toContainText("Ikeja Electric (DisCo)");
+  await expect(entry).toContainText("Test payment complete");
 
   expect(pageErrors(page)).toEqual([]);
 });
@@ -282,7 +284,7 @@ test("a recorded settlement failure says the payment was received and a refund i
   await page.getByRole("button", { name: "Sign & pay" }).click();
 
   await expect(page.getByRole("heading", { name: "Payment received" })).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText(/A refund is owed/)).toBeVisible();
+  await expect(page.getByText(/refund is owed/)).toBeVisible();
   await expect(page.getByText(/Biller rejected the meter number/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Paid", exact: true })).not.toBeVisible();
 
@@ -307,10 +309,11 @@ test("a bill verification failure shows an honest error, not a silent hang", asy
   await page.getByLabel("Meter number").fill("00000-does-not-exist");
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // PayBillScreen's "error" step - the backend's own message, a "Try again"
-  // button, not a stuck spinner or a silent blank screen.
+  // The backend's own message, back on the form with what the user typed
+  // still there to correct - not a stuck spinner or a blank screen.
   await expect(page.getByText("Biller could not verify this meter number")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByLabel("Meter number")).toHaveValue("00000-does-not-exist");
+  await expect(page.getByRole("button", { name: "Continue" })).toBeEnabled();
 
   expect(pageErrors(page)).toEqual([]);
 });
@@ -406,4 +409,230 @@ test("a SEP-10 challenge that fails real validation is shown as an error, not a 
   await expect(errorParagraph).not.toBeEmpty();
 
   expect(pageErrors(page)).toEqual([]);
+});
+
+/** Signs in and gets as far as a payable quote for a USDC electricity bill. */
+async function reachConfirm(page: Page, cfg: Record<string, string> = {}, backend: { confirm?: (n: number) => { status: number; body: unknown } } = {}) {
+  await mockCommonBackend(page, { walletAddress: WALLET_ADDRESS });
+  await page.addInitScript((extra) => {
+    Object.assign((window as unknown as { __E2E__: Record<string, string> }).__E2E__, extra);
+  }, cfg);
+  await page.route("**/bills/verify", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        billerId: "ikeja-electric",
+        onchainBillerId: "ikeja_electric",
+        billerName: "Ikeja Electric (DisCo)",
+        customerRef: "04521",
+        customerName: "ADEBAYO OLUWASEUN",
+        amountKobo: 1850000,
+      }),
+    }),
+  );
+  await page.route("**/payment-orders", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(route.request().method() === "POST" ? order() : [order()]),
+    }),
+  );
+  let confirms = 0;
+  await page.route("**/payment-orders/*/onchain-confirmed", (route) => {
+    const { status, body } = backend.confirm?.(++confirms) ?? {
+      status: 200,
+      body: order({ status: "paid", onchainTxHash: EXPECTED_TX_HASH }),
+    };
+    return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect wallet" }).click();
+}
+
+async function fillAndContinue(page: Page) {
+  await page.getByLabel("Meter number").fill("045 21");
+  await page.getByRole("button", { name: "Continue" }).click();
+}
+
+const pendingCount = (page: Page) =>
+  page.evaluate(() => (JSON.parse(localStorage.getItem("billsteady.pending.v1") ?? "[]") as unknown[]).length);
+
+test("a payment lost by closing the tab is recovered on the next visit", async ({ page }) => {
+  let backendUp = false;
+  await reachConfirm(page, {}, {
+    confirm: () =>
+      backendUp
+        ? { status: 200, body: order({ status: "paid", onchainTxHash: EXPECTED_TX_HASH }) }
+        : { status: 503, body: { error: "down", code: "internal" } },
+  });
+  await fillAndContinue(page);
+  await page.getByRole("button", { name: "Sign & pay" }).click();
+  await expect(page.getByText(/Confirming your payment/)).toBeVisible();
+  expect(await pendingCount(page)).toBe(1);
+
+  backendUp = true;
+  await page.reload();
+  await expect(page.getByText(/Your earlier payment of ₦18,500 .* was found/)).toBeVisible({ timeout: 10_000 });
+  expect(await pendingCount(page)).toBe(0);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("an uncertain payment never invites paying twice", async ({ page }) => {
+  test.setTimeout(60_000);
+  await reachConfirm(page, { payUncertain: "1" }, {
+    confirm: () => ({ status: 400, body: { error: "transaction not found", code: "onchain_verification_failed" } }),
+  });
+  await fillAndContinue(page);
+  await page.getByRole("button", { name: "Sign & pay" }).click();
+  await expect(page.getByText("Your payment was sent, but we haven't confirmed it yet.")).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByRole("button", { name: "Sign & pay" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to bills" }).click();
+  await expect(page.getByText(/don't pay this bill again yet/)).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByText(/Checking your payment/)).toBeVisible();
+  expect(await pendingCount(page)).toBe(1);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("a rejected payment says no money moved and can be retried with the same price", async ({ page }) => {
+  await reachConfirm(page, { payRejected: "1" });
+  await fillAndContinue(page);
+  await page.getByRole("button", { name: "Sign & pay" }).click();
+  await expect(page.getByText(/the bill amount was not taken/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign & pay" })).toBeEnabled();
+  expect(await pendingCount(page)).toBe(0);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("not enough balance is explained before the wallet is asked to sign", async ({ page }) => {
+  await reachConfirm(page, { prepareError: "HostError: balance is not sufficient to spend: Event log (newest first)" });
+  await fillAndContinue(page);
+  await expect(page.getByText(/There isn't enough in your wallet/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign & pay" })).toHaveCount(0);
+  expect((await mockPaymentRecord(page)).payCount).toBeUndefined();
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("switching tabs while the wallet is open does not lose the payment", async ({ page }) => {
+  await reachConfirm(page);
+  await fillAndContinue(page);
+  await page.getByRole("button", { name: "Sign & pay" }).dblclick();
+  await page.getByRole("button", { name: "History" }).click();
+  await page.getByRole("button", { name: "Pay a bill" }).click();
+  await expect(page.getByRole("heading", { name: "Test payment complete" })).toBeVisible({ timeout: 10_000 });
+  expect((await mockPaymentRecord(page)).payCount).toBe("1");
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("an expired session returns to sign-in with an explanation", async ({ page }) => {
+  await mockCommonBackend(page, { walletAddress: WALLET_ADDRESS });
+  await page.route("**/billers", (route) =>
+    route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "invalid or expired session", code: "unauthorized" }) }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect wallet" }).click();
+  await expect(page.getByText(/You were signed out/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("button", { name: "Connect wallet" })).toBeEnabled();
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("a popup wallet gets its own tap to approve the sign-in", async ({ page }) => {
+  await reachConfirm(page, { walletId: "albedo" });
+  await page.getByRole("button", { name: "Approve sign-in" }).click();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 10_000 });
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("a brand-new wallet can get test XLM", async ({ page }) => {
+  let funded = false;
+  await reachConfirm(page);
+  await page.route("**/accounts/*", (route) =>
+    funded ? route.fallback() : route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ status: 404, title: "Resource Missing" }) }),
+  );
+  await page.route("https://friendbot.stellar.org/**", (route) => {
+    funded = true;
+    return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+  });
+  await page.getByRole("button", { name: "Wallet", exact: true }).click();
+  await page.getByRole("button", { name: "Get free test XLM" }).click();
+  await expect(page.getByText("842.12 XLM")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Get free test XLM" })).toHaveCount(0);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("History shows the backend's status once it has settled a payment this browser still tracks", async ({ page }) => {
+  await reachConfirm(page);
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 10_000 });
+  await page.evaluate((address) => {
+    const pending = { orderId: "order-e2e-1", txHash: "aa", address, billerName: "x", amountKobo: 1, validUntil: 1 };
+    localStorage.setItem("billsteady.pending.v1", JSON.stringify([pending]));
+  }, WALLET_ADDRESS);
+  await page.route("**/payment-orders", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([order({ status: "paid", onchainTxHash: "aa" })]) }),
+  );
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByRole("listitem")).toContainText("Test payment complete");
+  await expect(page.getByText(/Checking your payment/)).toHaveCount(0);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("History never says 'no payments' while one is still being confirmed, and updates when it settles", async ({ page }) => {
+  let settled = false;
+  await reachConfirm(page, {}, {
+    confirm: () =>
+      settled
+        ? { status: 200, body: order({ status: "paid", onchainTxHash: EXPECTED_TX_HASH }) }
+        : { status: 503, body: { error: "down", code: "internal" } },
+  });
+  await page.route("**/payment-orders", (route) => {
+    if (route.request().method() === "POST") return route.fallback();
+    const paid = settled ? [order({ status: "paid", onchainTxHash: EXPECTED_TX_HASH })] : [];
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(paid) });
+  });
+  await fillAndContinue(page);
+  await page.getByRole("button", { name: "Sign & pay" }).click();
+  await expect(page.getByText(/Confirming your payment/)).toBeVisible();
+
+  await page.getByRole("button", { name: "History" }).click();
+  await expect(page.getByRole("listitem")).toContainText("Don't pay again yet");
+  await expect(page.getByText(/No payments yet/)).toHaveCount(0);
+
+  settled = true;
+  await expect(page.getByRole("listitem")).toContainText("Test payment complete", { timeout: 15_000 });
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+  expect(pageErrors(page)).toEqual([]);
+});
+
+test("a price that expired while the phone slept can't be paid", async ({ page }) => {
+  await reachConfirm(page);
+  await fillAndContinue(page);
+  const pay = page.getByRole("button", { name: "Sign & pay" });
+  await expect(pay).toBeEnabled({ timeout: 10_000 });
+  // The clock moves on, but no timer fires: what a sleeping phone does.
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 20 * 60_000;
+  });
+  await pay.click();
+  await expect(page.getByRole("button", { name: /Get a new price/ })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __E2E__: Record<string, string> }).__E2E__.payCount)).toBeUndefined();
+});
+
+test("a balance check that never answers doesn't block paying", async ({ page }) => {
+  await reachConfirm(page);
+  await page.route("**/accounts/**", () => {}); // Never answered.
+  await fillAndContinue(page);
+  await expect(page.getByRole("button", { name: "Sign & pay" })).toBeEnabled({ timeout: 12_000 });
+});
+
+test("a balance that never loads becomes a message with a retry, not endless loading", async ({ page }) => {
+  let online = false;
+  await reachConfirm(page);
+  await page.route("**/accounts/**", (route) => (online ? route.fallback() : undefined)); // Never answered.
+  await page.getByRole("button", { name: "Wallet", exact: true }).click();
+  await expect(page.getByText(/taking too long/)).toBeVisible({ timeout: 20_000 });
+  online = true;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("842.12 XLM")).toBeVisible();
 });

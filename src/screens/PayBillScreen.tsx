@@ -1,48 +1,94 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Asset } from "@stellar/stellar-sdk";
 import {
   type AssetCode,
   type Biller,
+  type BillerCategory,
   type BillVerification,
   type PaymentOrder,
-  type PaymentStatus,
   createQuote,
   fetchBillers,
   formatAssetAmount,
-  notifyOnchainPayment,
   verifyBill,
 } from "../lib/api";
-import { formatKobo, nairaInputToKobo } from "../lib/format";
+import { fetchBalances, type WalletBalances } from "../lib/balances";
+import { setPaymentInProgress } from "../lib/chunkReload";
+import { confirmPayment } from "../lib/confirm";
+import { errorText } from "../lib/errorText";
+import { formatBalance, formatKobo, nairaInputToKobo } from "../lib/format";
+import { withTimeout } from "../lib/http";
+import { explorerTxUrl, IS_TESTNET, SUPPORT_URL } from "../lib/network";
 import { orderRefFromHex } from "../lib/orderRef";
-import { payBill } from "../lib/payment";
+import { PaymentRejectedError, PaymentUncertainError, type PreparedPayment, preparePayment } from "../lib/payment";
+import { type PendingPayment, removePending, savePending } from "../lib/pending";
 import { stellarConfig, USDC_ISSUER } from "../lib/stellar";
+import { preloadWallet } from "../lib/wallet";
 import { WarningIcon } from "../components/icons";
 
-type Step = "pick" | "amount" | "verifying" | "quoting" | "confirm" | "paying" | "settled" | "unconfirmed" | "error";
+type Step = "pick" | "amount" | "verifying" | "quoting" | "confirm" | "paying" | "confirming" | "settled" | "unconfirmed";
+
+const CATEGORY_LABEL: Record<BillerCategory, string> = {
+  electricity: "Electricity",
+  airtime: "Airtime",
+  data: "Data",
+  cable: "Cable TV",
+  school: "School and exams",
+};
+
+function tokenContractId(asset: AssetCode): string {
+  const token = asset === "XLM" ? Asset.native() : new Asset("USDC", USDC_ISSUER);
+  return token.contractId(stellarConfig.networkPassphrase);
+}
+
+/** A clock that moved backwards tells us nothing, so that counts as stale. */
+function priceIsStale({ arrivedAt, lastsMs }: { arrivedAt: number; lastsMs: number }): boolean {
+  const age = Date.now() - arrivedAt;
+  return age >= lastsMs || age < -5000;
+}
+
+const PREPARE_TIMEOUT_MS = 45_000;
+const BALANCE_TIMEOUT_MS = 5_000;
+
+/** Null when the balance is unknown: never block a payment on a guess. */
+function spendable(balances: WalletBalances | null, asset: AssetCode): bigint | null {
+  if (!balances) return null;
+  return asset === "XLM" ? balances.spendableXlm : (balances.usdc ?? 0n);
+}
 
 export function PayBillScreen({
   token,
   address,
+  active,
   sign,
+  onOpenWallet,
+  onUnresolved,
 }: {
   token: string;
   address: string;
-  sign: (xdr: string) => Promise<string>;
+  /** Whether this tab is the one on screen. */
+  active: boolean;
+  sign: (xdr: string, address?: string) => Promise<string>;
+  onOpenWallet: () => void;
+  /** Called when the user leaves a payment whose outcome is still unknown. */
+  onUnresolved: () => void;
 }) {
   const [step, setStep] = useState<Step>("pick");
   const [billers, setBillers] = useState<Biller[] | null>(null);
   const [billersError, setBillersError] = useState<string | null>(null);
   const [reloadBillers, setReloadBillers] = useState(0);
+  const [balances, setBalances] = useState<WalletBalances | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState("");
   const [customerRef, setCustomerRef] = useState("");
-  const [asset, setAsset] = useState<AssetCode>("USDC");
+  const [chosenAsset, setChosenAsset] = useState<AssetCode | null>(null);
   const [amountInput, setAmountInput] = useState("");
   const [verification, setVerification] = useState<BillVerification | null>(null);
   const [quote, setQuote] = useState<PaymentOrder | null>(null);
-  const [resultStatus, setResultStatus] = useState<PaymentStatus | null>(null);
-  const [failureReason, setFailureReason] = useState<string | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [prepared, setPrepared] = useState<PreparedPayment | null>(null);
+  const [prepareAttempt, setPrepareAttempt] = useState(0);
+  const [prepareError, setPrepareError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [unconfirmedTxHash, setUnconfirmedTxHash] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<PendingPayment | null>(null);
 
   // One key per payment attempt. Retrying after a lost response must return
   // the same quote/order, not create a second one.
@@ -52,6 +98,11 @@ export function PayBillScreen({
   // state, because the guard must be visible synchronously within the same
   // event loop turn.
   const payingRef = useRef(false);
+  // When the current price arrived and how long it lasts, by this phone's clock.
+  const priceWindow = useRef({ arrivedAt: 0, lastsMs: 0 });
+
+  // Start with an asset the wallet can actually spend.
+  const asset: AssetCode = chosenAsset ?? (balances && balances.usdc !== null && balances.usdc > 0n ? "USDC" : "XLM");
 
   useEffect(() => {
     let cancelled = false;
@@ -65,58 +116,138 @@ export function PayBillScreen({
         );
       })
       .catch((err) => {
-        if (!cancelled) setBillersError(err instanceof Error ? err.message : "Could not load the biller list");
+        if (!cancelled) setBillersError(errorText(err, "Could not load the list of billers."));
       });
     return () => {
       cancelled = true;
     };
   }, [token, reloadBillers]);
 
-  const biller = billers?.find((b) => b.serviceId === selectedServiceId) ?? null;
+  // Re-read whenever the user comes back to the form, e.g. after getting test
+  // XLM. A failure is fine: the balance is a hint here, and preparePayment
+  // still checks the real thing.
+  const onForm = active && step === "pick";
+  useEffect(() => {
+    if (!onForm) return;
+    let cancelled = false;
+    fetchBalances(address)
+      .then((b) => {
+        if (!cancelled) setBalances(b);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [address, onForm]);
 
-  async function createQuoteFor(v: BillVerification, amountKobo: number) {
-    setStep("quoting");
-    setErrorMessage(null);
-    try {
-      const order = await createQuote(token, {
-        billerId: v.billerId,
-        customerRef: v.customerRef,
-        amountKobo,
-        assetCode: asset,
-        stellarAddress: address,
-        idempotencyKey: idempotencyKey.current,
+  // Swap the pay button for "get a new price" the moment the price expires.
+  // Counted from when the price arrived, so a phone with the wrong clock
+  // doesn't see every price as already expired.
+  useEffect(() => {
+    if (!quote) return;
+    const lastsMs = Date.parse(quote.expiresAt) - Date.parse(quote.createdAt);
+    priceWindow.current = { arrivedAt: Date.now(), lastsMs };
+    const check = () => setExpired(priceIsStale(priceWindow.current));
+    check();
+    const timer = setTimeout(() => setExpired(true), Math.max(lastsMs, 0));
+    // Timers stop while a phone sleeps, so check again when it wakes.
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [quote?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- one countdown per price
+
+  // Build and simulate the payment while the user reads the price. It has to
+  // be ready before they tap: a popup wallet opened after a slow network call
+  // is blocked by mobile browsers.
+  const awaitingTap = step === "confirm" && quote?.status === "quote" && !expired;
+  useEffect(() => {
+    if (!awaitingTap || !quote) return;
+    let cancelled = false;
+    setPrepared(null);
+    setPrepareError(null);
+    // The quote's amount, not a number recomputed in the browser.
+    const amount = BigInt(quote.assetAmountStroops);
+    const ready = Promise.all([
+      preparePayment({
+        payerAddress: address,
+        tokenContractId: tokenContractId(quote.assetCode),
+        amount,
+        onchainBillerId: quote.onchainBillerId,
+        orderRef: orderRefFromHex(quote.orderRefHex),
+      }),
+      // After a page reload the wallet code isn't loaded yet.
+      preloadWallet(),
+      // Simulation ignores the network fee and would let a payment through
+      // that then fails on the network, costing the user that fee.
+      withTimeout(fetchBalances(address), BALANCE_TIMEOUT_MS).catch(() => null),
+    ]);
+    withTimeout(ready, PREPARE_TIMEOUT_MS)
+      .then(([p, , latest]) => {
+        const available = spendable(latest, quote.assetCode);
+        if (available !== null && available < amount) throw new Error("insufficient balance");
+        return p;
+      })
+      .then((p) => {
+        if (!cancelled) setPrepared(p);
+      })
+      .catch((err) => {
+        if (!cancelled) setPrepareError(errorText(err, "This payment can't be made right now. Please try again."));
       });
-      setQuote(order);
-      setStep("confirm");
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Could not get a price");
-      setStep("error");
-    }
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, [awaitingTap, quote, address, prepareAttempt]);
+
+  const createQuoteFor = useCallback(
+    async (v: BillVerification, amountKobo: number, assetCode: AssetCode, backTo: Step) => {
+      setStep("quoting");
+      setErrorMessage(null);
+      try {
+        const order = await createQuote(token, {
+          billerId: v.billerId,
+          customerRef: v.customerRef,
+          amountKobo,
+          assetCode,
+          stellarAddress: address,
+          idempotencyKey: idempotencyKey.current,
+        });
+        setQuote(order);
+        setStep("confirm");
+      } catch (err) {
+        setErrorMessage(errorText(err, "Could not get a price. Please try again."));
+        setStep(backTo);
+      }
+    },
+    [token, address],
+  );
+
+  const biller = billers?.find((b) => b.serviceId === selectedServiceId) ?? null;
 
   async function handleVerify(e: React.FormEvent) {
     e.preventDefault();
-    if (!biller || !customerRef.trim()) return;
+    // People type and paste meter and phone numbers with spaces in them.
+    const ref = customerRef.replace(/\s+/g, "");
+    if (!biller || !ref) return;
+    // The details may have changed since the last attempt.
+    idempotencyKey.current = crypto.randomUUID();
     setStep("verifying");
     setErrorMessage(null);
     try {
-      const v = await verifyBill(token, {
-        billerId: biller.serviceId,
-        customerRef: customerRef.trim(),
-      });
+      const v = await verifyBill(token, { billerId: biller.serviceId, customerRef: ref });
       setVerification(v);
 
       if (v.amountKobo === null) {
         // The biller doesn't price this at verification time (prepaid
         // electricity, for example). The payer chooses the amount.
-        setAmountInput("");
         setStep("amount");
         return;
       }
-      await createQuoteFor(v, v.amountKobo);
+      await createQuoteFor(v, v.amountKobo, asset, "pick");
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Could not verify this bill");
-      setStep("error");
+      setErrorMessage(errorText(err, "Could not check this bill. Please try again."));
+      setStep("pick");
     }
   }
 
@@ -128,60 +259,77 @@ export function PayBillScreen({
       setErrorMessage("Enter the amount you want to pay, in naira.");
       return;
     }
-    await createQuoteFor(verification, amountKobo);
+    // The amount may differ from the last attempt's.
+    idempotencyKey.current = crypto.randomUUID();
+    await createQuoteFor(verification, amountKobo, asset, "amount");
+  }
+
+  function backToConfirm(message: string) {
+    payingRef.current = false;
+    setPaymentInProgress(false);
+    setErrorMessage(message);
+    setPrepareAttempt((n) => n + 1);
+    setStep("confirm");
+  }
+
+  async function resolve(payment: PendingPayment) {
+    setStep("confirming");
+    setErrorMessage(null);
+    const outcome = await confirmPayment(token, payment);
+    if (outcome.kind === "order") {
+      setQuote(outcome.order);
+      setStep("settled");
+    } else if (outcome.kind === "not_paid") {
+      backToConfirm(new PaymentRejectedError().message);
+    } else {
+      // Do NOT say "payment failed": that could lead to paying twice.
+      setUnconfirmed(payment);
+      setErrorMessage(errorText(outcome.error, "BillSteady has not confirmed it yet."));
+      setStep("unconfirmed");
+    }
   }
 
   async function handlePay() {
-    if (!quote || payingRef.current) return;
-
-    if (Date.parse(quote.expiresAt) <= Date.now()) {
-      setErrorMessage("This price expired. Get a new price before paying.");
-      setStep("confirm");
+    if (!quote || !prepared || payingRef.current) return;
+    if (expired || priceIsStale(priceWindow.current)) {
+      setExpired(true);
       return;
     }
 
     payingRef.current = true;
+    setPaymentInProgress(true);
     setStep("paying");
     setErrorMessage(null);
 
-    const tokenContractId = quote.assetCode === "XLM"
-      ? Asset.native().contractId(stellarConfig.networkPassphrase)
-      : new Asset("USDC", USDC_ISSUER).contractId(stellarConfig.networkPassphrase);
-
-    let hash: string;
+    let payment: PendingPayment | null = null;
     try {
-      ({ hash } = await payBill({
-        payerAddress: address,
-        tokenContractId,
-        // The quote's amount, not a number recomputed in the browser.
-        amount: BigInt(quote.assetAmountStroops),
-        onchainBillerId: quote.onchainBillerId,
-        orderRef: orderRefFromHex(quote.orderRefHex),
-        signTransaction: async (xdr) => ({ signedTxXdr: await sign(xdr) }),
-      }));
+      await prepared.submit({
+        signTransaction: async (xdr) => ({ signedTxXdr: await sign(xdr, address) }),
+        onSigned: ({ hash: txHash, validUntil }) => {
+          payment = {
+            orderId: quote.id,
+            txHash,
+            address,
+            billerName: quote.billerName,
+            amountKobo: quote.amountKobo,
+            validUntil,
+          };
+          savePending(payment);
+        },
+      });
     } catch (err) {
-      // Signing/confirmation failed before a transaction we know about was
-      // sent; the ordinary "try again" path is safe here.
-      payingRef.current = false;
-      setErrorMessage(err instanceof Error ? err.message : "Payment failed");
-      setStep("error");
-      return;
+      if (!(err instanceof PaymentUncertainError)) {
+        // Certain that nothing was paid: never signed, or refused.
+        const signed = payment as PendingPayment | null;
+        if (signed) removePending(signed.txHash);
+        backToConfirm(
+          err instanceof PaymentRejectedError ? err.message : errorText(err, "Your wallet didn't approve the payment."),
+        );
+        return;
+      }
     }
-
-    try {
-      const updated = await notifyOnchainPayment(token, { orderId: quote.id, txHash: hash });
-      setResultStatus(updated.status);
-      setFailureReason(updated.failureReason);
-      setQuote(updated);
-      setStep("settled");
-    } catch (err) {
-      // The transaction was signed and sent, but BillSteady could not
-      // confirm it. Do NOT tell the user "payment failed" — that could
-      // lead to paying twice. Keep the hash and say exactly what we know.
-      setUnconfirmedTxHash(hash);
-      setErrorMessage(err instanceof Error ? err.message : "Could not confirm the payment with BillSteady");
-      setStep("unconfirmed");
-    }
+    if (payment) await resolve(payment);
+    setPaymentInProgress(false);
   }
 
   function newAttempt() {
@@ -190,197 +338,162 @@ export function PayBillScreen({
     setStep("pick");
     setVerification(null);
     setQuote(null);
-    setResultStatus(null);
-    setFailureReason(null);
+    setPrepared(null);
+    setPrepareError(null);
     setErrorMessage(null);
-    setUnconfirmedTxHash(null);
+    setUnconfirmed(null);
     setAmountInput("");
     setCustomerRef("");
   }
 
-  function changeBiller(serviceId: string) {
-    setSelectedServiceId(serviceId);
-    setCustomerRef("");
-    setVerification(null);
+  /** Back to the form with everything the user typed still there. */
+  function editDetails() {
     setQuote(null);
+    setErrorMessage(null);
     setStep("pick");
   }
 
-  if (step === "settled") {
-    // Surface settlement honestly. "paid" means the biller was paid.
-    // "funded"/"paying" mean the on-chain payment landed but settlement is
-    // still in progress - NOT a refund. "failed" means a refund is owed.
-    // "refunded" means it was already returned.
-    const status = resultStatus;
-    const paid = status === "paid";
-    const refunded = status === "refunded";
-    const inProgress = status === "funded" || status === "paying";
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-        <h2 className="text-xl font-bold text-stone-900">
-          {paid ? "Paid" : refunded ? "Refunded" : inProgress ? "Payment confirmed" : "Payment received"}
-        </h2>
-        {paid ? (
-          <p className="mt-2 text-sm text-stone-600">
-            {quote?.billerName} has been paid, straight from your wallet.
-          </p>
-        ) : refunded ? (
-          <p className="mt-2 text-sm text-stone-600">Your payment was refunded back to your wallet.</p>
-        ) : inProgress ? (
-          <p className="mt-2 text-sm text-stone-600">
-            Your payment is recorded on-chain. We're paying {quote?.billerName} now — check back
-            shortly.
-          </p>
-        ) : (
-          <p className="mt-2 text-sm text-stone-600">
-            Your payment is safely recorded on-chain, but the biller payment did not complete
-            {failureReason ? `: ${failureReason}` : "."} A refund is owed — contact support with the
-            transaction below.
-          </p>
-        )}
-        {quote?.onchainTxHash && (
-          <p className="mt-2 break-all font-mono text-xs text-stone-400">{quote.onchainTxHash}</p>
-        )}
-        <button
-          onClick={newAttempt}
-          className="mt-6 rounded-full bg-brand-600 px-6 py-2.5 text-sm font-bold text-white active:scale-95"
-        >
-          Pay another bill
-        </button>
-      </div>
-    );
+  if (step === "settled" && quote) {
+    return <SettledView order={quote} onDone={newAttempt} />;
   }
 
-  if (step === "unconfirmed" && unconfirmedTxHash) {
+  if (step === "unconfirmed" && unconfirmed) {
     return (
       <div className="space-y-4 p-4">
-        <div className="card flex items-start gap-2 border-l-4 border-amber-500">
-          <WarningIcon className="mt-0.5 h-4 w-4 flex-none text-amber-600" />
-          <div className="text-sm text-stone-700">
-            <p className="font-bold">Your payment was sent, but not confirmed yet.</p>
-            <p className="mt-1">
-              Do not pay again. Keep this transaction hash and check History — if it still is not there in a
-              few minutes, contact support.
-            </p>
-            <p className="mt-2 break-all font-mono text-xs text-stone-500">{unconfirmedTxHash}</p>
+        <div role="alert" className="card flex items-start gap-2 border-l-4 border-l-sunrise-500">
+          <WarningIcon className="mt-0.5 h-4 w-4 flex-none text-sunrise-600" />
+          <div className="min-w-0 text-sm text-stone-700">
+            <p className="font-bold">Your payment was sent, but we haven't confirmed it yet.</p>
+            <p className="mt-1">Please don't pay this bill again. We've saved the payment and will keep checking it.</p>
+            {errorMessage && <p className="mt-2 text-xs text-stone-600">{errorMessage}</p>}
+            <TransactionLink hash={unconfirmed.txHash} />{" "}
+            <a href={SUPPORT_URL} target="_blank" rel="noreferrer" className="btn-link">
+              Get help
+            </a>
           </div>
         </div>
-        {errorMessage && <p className="text-xs text-stone-500">{errorMessage}</p>}
-        <button onClick={newAttempt} className="w-full rounded-full bg-brand-600 py-2.5 text-sm font-bold text-white">
+        <button type="button" onClick={() => void resolve(unconfirmed)} className="btn-primary w-full">
+          Check again
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            newAttempt();
+            onUnresolved();
+          }}
+          className="btn-link min-h-11 w-full text-sm"
+        >
           Back to bills
         </button>
       </div>
     );
   }
 
-  if (step === "error") {
-    return (
-      <div className="space-y-4 p-4">
-        <div className="card flex items-start gap-2 border-l-4 border-red-500">
-          <WarningIcon className="mt-0.5 h-4 w-4 flex-none text-red-500" />
-          <p className="text-sm text-stone-700">{errorMessage}</p>
-        </div>
-        <button onClick={newAttempt} className="w-full rounded-full bg-brand-600 py-2.5 text-sm font-bold text-white">
-          Try again
-        </button>
-      </div>
-    );
-  }
-
   if (step === "confirm" && quote) {
-    const expired = Date.parse(quote.expiresAt) <= Date.now();
     return (
       <div className="space-y-4 p-4">
-        <div className="card border-l-4 border-brand-600">
+        <div className="card border-l-4 border-l-brand-600">
           <p className="text-sm font-bold text-brand-700">{quote.billerName}</p>
-          <p className="mt-1 text-xs text-stone-600">
+          <p className="mt-1 break-words text-xs text-stone-600">
             {verification?.customerName ? `${verification.customerName} · ` : ""}
             {quote.customerRef}
           </p>
         </div>
         <div className="card">
-          <p className="text-xs text-stone-500">Bill amount</p>
+          <p className="text-xs text-stone-600">Bill amount</p>
           <p className="text-2xl font-extrabold tabular-nums text-stone-900">{formatKobo(quote.amountKobo)}</p>
-          <p className="mt-2 text-sm font-semibold text-sunrise-600">You pay {formatAssetAmount(quote)}</p>
-          <p className="mt-1 text-xs text-stone-500">
-            1 {quote.assetCode} ≈ {formatKobo(quote.rateNgnPerAsset * 100)} · price locked until{" "}
+          <p className="mt-2 text-sm font-bold text-stone-800">You pay {formatAssetAmount(quote)}</p>
+          <p className="mt-1 text-xs text-stone-600">
+            1 {quote.assetCode} ≈ {formatKobo(quote.rateNgnPerAsset * 100)} · price held until{" "}
             {new Date(quote.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
           </p>
         </div>
-        {errorMessage && <p className="text-sm text-red-600">{errorMessage}</p>}
+        {(errorMessage ?? prepareError) && (
+          <p role="alert" className="text-sm text-red-600">
+            {errorMessage ?? prepareError}
+          </p>
+        )}
         {expired ? (
           <button
+            type="button"
             onClick={() => {
               // A fresh key, or the backend would correctly replay the
               // expired quote we are trying to replace.
               idempotencyKey.current = crypto.randomUUID();
-              void createQuoteFor(verification!, quote.amountKobo);
+              if (verification) void createQuoteFor(verification, quote.amountKobo, quote.assetCode, "confirm");
             }}
-            className="w-full rounded-full bg-brand-600 py-3 text-sm font-bold text-white shadow-soft active:scale-95"
+            className="btn-primary w-full"
           >
-            Price expired — get a new price
+            Price expired. Get a new price
+          </button>
+        ) : prepareError ? (
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMessage(null);
+              setPrepareAttempt((n) => n + 1);
+            }}
+            className="btn-primary w-full"
+          >
+            Try again
           </button>
         ) : (
-          <button
-            onClick={handlePay}
-            className="w-full rounded-full bg-brand-600 py-3 text-sm font-bold text-white shadow-soft active:scale-95"
-          >
-            Sign &amp; pay
+          <button type="button" onClick={() => void handlePay()} disabled={!prepared} className="btn-primary w-full">
+            {prepared ? "Sign & pay" : "Getting your payment ready…"}
           </button>
         )}
-        <p className="text-center text-xs text-stone-500">Straight to the biller — we never hold your funds</p>
-        <button onClick={newAttempt} className="w-full text-center text-sm font-semibold text-stone-500">
-          Cancel
+        <p className="text-center text-xs text-stone-600">You approve this payment in your own wallet.</p>
+        <button type="button" onClick={editDetails} className="btn-link min-h-11 w-full text-sm">
+          Change details
         </button>
       </div>
     );
   }
 
-  if (step === "paying") {
+  if (step === "verifying" || step === "quoting" || step === "paying" || step === "confirming") {
+    const message = {
+      verifying: "Checking this bill…",
+      quoting: "Getting today's price…",
+      paying: "Approve the payment in your wallet. Keep this page open…",
+      confirming: "Confirming your payment. This can take a few seconds…",
+    }[step];
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-stone-600">
-        Waiting for your wallet to sign and the payment to confirm…
-      </div>
-    );
-  }
-
-  if (step === "verifying" || step === "quoting") {
-    return (
-      <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-stone-600">
-        {step === "verifying" ? "Checking this bill…" : "Getting today's price…"}
+      <div role="status" className="flex flex-1 items-center justify-center p-6 text-center text-sm text-stone-600">
+        {message}
       </div>
     );
   }
 
   if (step === "amount" && verification) {
     return (
-      <form onSubmit={handleAmountSubmit} className="space-y-4 p-4">
-        <div className="card border-l-4 border-brand-600">
+      <form onSubmit={(e) => void handleAmountSubmit(e)} className="space-y-4 p-4">
+        <div className="card border-l-4 border-l-brand-600">
           <p className="text-sm font-bold text-brand-700">{verification.billerName}</p>
-          <p className="mt-1 text-xs text-stone-600">
+          <p className="mt-1 break-words text-xs text-stone-600">
             {verification.customerName} · {verification.customerRef}
           </p>
         </div>
-        <label className="block text-sm text-stone-600">
+        <label className="block text-sm text-stone-700">
           Amount to pay (₦)
           <input
-            className="mt-1 w-full rounded-lg border border-stone-200 p-2.5"
+            className="field"
             inputMode="decimal"
+            autoComplete="off"
             value={amountInput}
             onChange={(e) => setAmountInput(e.target.value)}
             placeholder="e.g. 5000"
           />
         </label>
-        {errorMessage && <p className="text-sm text-red-600">{errorMessage}</p>}
-        <button
-          type="submit"
-          disabled={nairaInputToKobo(amountInput) <= 0}
-          className="w-full rounded-full bg-brand-600 py-3 text-sm font-bold text-white shadow-soft active:scale-95 disabled:opacity-60"
-        >
+        {errorMessage && (
+          <p role="alert" className="text-sm text-red-600">
+            {errorMessage}
+          </p>
+        )}
+        <button type="submit" disabled={nairaInputToKobo(amountInput) <= 0} className="btn-primary w-full">
           Get price
         </button>
-        <button type="button" onClick={newAttempt} className="w-full text-center text-sm font-semibold text-stone-500">
-          Cancel
+        <button type="button" onClick={editDetails} className="btn-link min-h-11 w-full text-sm">
+          Change details
         </button>
       </form>
     );
@@ -388,19 +501,18 @@ export function PayBillScreen({
 
   if (!billers) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-stone-500">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-stone-600">
         {billersError ? (
           <>
-            <p className="text-red-600">{billersError}</p>
-            <button
-              onClick={() => setReloadBillers((n) => n + 1)}
-              className="rounded-full bg-brand-600 px-5 py-2 text-sm font-bold text-white"
-            >
+            <p role="alert" className="text-red-600">
+              {billersError}
+            </p>
+            <button type="button" onClick={() => setReloadBillers((n) => n + 1)} className="btn-primary px-5">
               Try again
             </button>
           </>
         ) : (
-          <p>Loading billers…</p>
+          <p role="status">Loading billers…</p>
         )}
       </div>
     );
@@ -408,61 +520,149 @@ export function PayBillScreen({
 
   if (billers.length === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-stone-500">
+      <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-stone-600">
         No billers are available right now. Please try again later.
       </div>
     );
   }
 
+  const available = spendable(balances, asset);
+  const categories = [...new Set(billers.map((b) => b.category))];
+  const refLabel = biller?.customerRefLabel ?? "Customer reference";
+
   return (
-    <form onSubmit={handleVerify} className="space-y-4 p-4">
-      <label className="block text-sm text-stone-600">
+    <form onSubmit={(e) => void handleVerify(e)} className="space-y-4 p-4">
+      {errorMessage && (
+        <div role="alert" className="card flex items-start gap-2 border-l-4 border-l-red-500">
+          <WarningIcon className="mt-0.5 h-4 w-4 flex-none text-red-500" />
+          <p className="text-sm text-stone-700">{errorMessage}</p>
+        </div>
+      )}
+      <label className="block text-sm text-stone-700">
         Biller
         <select
-          className="mt-1 w-full rounded-lg border border-stone-200 bg-white p-2.5"
+          className="field bg-white"
           value={biller?.serviceId ?? ""}
-          onChange={(e) => changeBiller(e.target.value)}
+          onChange={(e) => {
+            setSelectedServiceId(e.target.value);
+            setCustomerRef("");
+            setErrorMessage(null);
+          }}
         >
-          {billers.map((b) => (
-            <option key={b.serviceId} value={b.serviceId}>
-              {b.displayName}
-            </option>
+          {categories.map((category) => (
+            <optgroup key={category} label={CATEGORY_LABEL[category]}>
+              {billers
+                .filter((b) => b.category === category)
+                .map((b) => (
+                  <option key={b.serviceId} value={b.serviceId}>
+                    {b.displayName}
+                  </option>
+                ))}
+            </optgroup>
           ))}
         </select>
       </label>
-      <label className="block text-sm text-stone-600">
-        {biller?.customerRefLabel ?? "Customer reference"}
+      <label className="block text-sm text-stone-700">
+        {refLabel}
         <input
-          className="mt-1 w-full rounded-lg border border-stone-200 p-2.5"
+          className="field"
           value={customerRef}
           onChange={(e) => setCustomerRef(e.target.value)}
-          placeholder={biller?.customerRefLabel ?? "Customer reference"}
+          inputMode={biller?.category === "school" ? "text" : "numeric"}
+          autoComplete="off"
+          maxLength={40}
         />
       </label>
-      <label className="block text-sm text-stone-600">
-        Pay with
+      <fieldset>
+        <legend className="text-sm text-stone-700">Pay with</legend>
         <div className="mt-1 flex gap-2">
           {(["XLM", "USDC"] as const).map((a) => (
             <button
               key={a}
               type="button"
-              onClick={() => setAsset(a)}
-              className={`flex-1 rounded-lg border py-2 text-sm font-semibold ${
-                asset === a ? "border-brand-600 bg-brand-50 text-brand-700" : "border-stone-200 text-stone-500"
+              aria-pressed={asset === a}
+              onClick={() => setChosenAsset(a)}
+              className={`min-h-11 flex-1 rounded-lg border py-2 text-sm font-semibold ${
+                asset === a ? "border-brand-600 bg-brand-50 text-brand-700" : "border-stone-300 text-stone-600"
               }`}
             >
               {a}
             </button>
           ))}
         </div>
-      </label>
-      <button
-        type="submit"
-        disabled={!customerRef.trim()}
-        className="w-full rounded-full bg-brand-600 py-3 text-sm font-bold text-white shadow-soft active:scale-95 disabled:opacity-60"
-      >
+        {available !== null && (
+          <p className="mt-2 text-xs text-stone-600">
+            You can spend {formatBalance(available)} {asset}.{" "}
+            {available === 0n && (
+              <button type="button" onClick={onOpenWallet} className="btn-link">
+                Open your wallet tab
+              </button>
+            )}
+          </p>
+        )}
+      </fieldset>
+      <button type="submit" disabled={!customerRef.trim()} className="btn-primary w-full">
         Continue
       </button>
     </form>
+  );
+}
+
+function TransactionLink({ hash }: { hash: string }) {
+  return (
+    <>
+      <p className="mt-2 break-all font-mono text-xs text-stone-600">{hash}</p>
+      <a href={explorerTxUrl(hash)} target="_blank" rel="noreferrer" className="btn-link mt-1 inline-block py-1 text-xs">
+        View transaction
+      </a>
+    </>
+  );
+}
+
+/**
+ * Reports settlement honestly. "paid" means the biller was paid - on
+ * testnet, that the simulated biller step ran. "funded"/"paying" mean the
+ * money arrived but the bill is still being paid: NOT a refund. "failed"
+ * means a refund is owed. "refunded" means it was already returned.
+ */
+function SettledView({ order, onDone }: { order: PaymentOrder; onDone: () => void }) {
+  const view = {
+    title: "Payment received",
+    body: <>We received your payment and we're paying {order.billerName} now. Check History for updates.</>,
+  };
+  if (order.status === "paid") {
+    view.title = IS_TESTNET ? "Test payment complete" : "Paid";
+    view.body = IS_TESTNET ? (
+      <>
+        Your test {order.assetCode} moved on Stellar's test network. {order.billerName} was not really paid.
+      </>
+    ) : (
+      <>{order.billerName} has been paid.</>
+    );
+  } else if (order.status === "refunded") {
+    view.title = "Refunded";
+    view.body = <>Your payment was sent back to your wallet.</>;
+  } else if (order.status === "failed") {
+    view.body = (
+      <>
+        We received your payment, but the bill was not paid
+        {order.failureReason ? `: ${order.failureReason.replace(/\.$/, "")}` : ""}. A refund is owed to you.{" "}
+        <a href={SUPPORT_URL} target="_blank" rel="noreferrer" className="btn-link">
+          Report it
+        </a>{" "}
+        with the transaction below. Reports are public, so leave out your meter or phone number.
+      </>
+    );
+  }
+
+  return (
+    <div role="status" className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+      <h2 className="text-xl font-bold text-stone-900">{view.title}</h2>
+      <p className="mt-2 max-w-xs text-sm text-stone-600">{view.body}</p>
+      {order.onchainTxHash && <TransactionLink hash={order.onchainTxHash} />}
+      <button type="button" onClick={onDone} className="btn-primary mt-6 px-6">
+        Pay another bill
+      </button>
+    </div>
   );
 }

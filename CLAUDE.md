@@ -41,7 +41,7 @@ amber accent, warm cream background, large radii, soft colored shadows.
 ## Stack
 - React + Vite + TypeScript PWA, Tailwind v3
 - `@stellar/stellar-sdk`, Stellar Wallets Kit (JSR, mapped via `.npmrc`)
-- Vitest for unit tests; Playwright for E2E (`e2e/pay-bill.spec.ts`, 7 tests,
+- Vitest for unit tests; Playwright for E2E (`e2e/pay-bill.spec.ts`, 20 tests,
   see README's "End-to-end tests" section for what's real vs. mocked)
 
 ## Commands
@@ -50,12 +50,16 @@ amber accent, warm cream background, large radii, soft colored shadows.
 ## Rules
 - Money is integer minor units: kobo for NGN, stroops (7-decimal) on-chain. Never floats.
 - No secrets in code, logs or the client bundle. Never read .env; use .env.example.
-- Keep the pre-wallet-connect bundle light (currently 49.21KB gzip main
+- Keep the pre-wallet-connect bundle light (currently ~53KB gzip main
   chunk) — `@stellar/stellar-sdk` and the wallet connector SDKs are heavy
   and must stay behind a dynamic import (`lazy()` screens, `wallet.ts`'s
   lazy kit load), not in the eagerly-loaded main chunk. Check this with
   `pnpm build` after touching anything that imports `@stellar/stellar-sdk`
   or the wallets kit.
+- Never use Node's `Buffer` in `src/`: browsers don't have it, tests do.
+- After the wallet signs, an error is not proof of failure. Only
+  `PaymentRejectedError` or an on-chain "not_paid" may offer paying again;
+  everything else stays in `lib/pending.ts` until resolved.
 - UI copy: plain English, naira shown first alongside the crypto amount.
 
 ## Workflow
@@ -75,7 +79,7 @@ partner/merchant-of-record, a legal opinion, a contract audit, and a
 mainnet router. See README.md's "Not verified" and "Why this is not ready
 for real users yet" sections before claiming live readiness.
 
-A real E2E suite exists (`pnpm test:e2e`, 7/7 passing) and caught two real
+A real E2E suite exists (`pnpm test:e2e`, 20/20 passing) and caught two real
 bugs along the way: `sep10.ts`'s `requestChallenge` crashed on the default
 empty `VITE_API_BASE_URL` (`new URL()` with no base), and nothing caught a
 SEP-10 failure after a successful wallet connect, leaving users stuck with

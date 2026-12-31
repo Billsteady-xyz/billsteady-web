@@ -1,6 +1,5 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
-
-const NETWORK = import.meta.env.VITE_STELLAR_NETWORK ?? "testnet";
+import { NETWORK } from "./network";
 
 function getConfig(network: string) {
   switch (network) {

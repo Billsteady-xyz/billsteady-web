@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatKobo, formatStroops, nairaInputToKobo } from "./format";
+import { formatKobo, formatStroops, nairaInputToKobo, decimalToStroops, formatBalance } from "./format";
 
 describe("formatKobo", () => {
   it("formats a whole-naira amount with the naira symbol and thousands separators", () => {
@@ -49,5 +49,21 @@ describe("formatStroops", () => {
   it("accepts a bigint and rejects negative values", () => {
     expect(formatStroops(123333334n)).toBe("12.3333334");
     expect(() => formatStroops("-1")).toThrow(/negative/);
+  });
+});
+
+describe("balances", () => {
+  it("parses Horizon decimals exactly", () => {
+    expect(decimalToStroops("842.1234567")).toBe(8421234567n);
+    expect(decimalToStroops("5")).toBe(50000000n);
+    expect(decimalToStroops("0.5")).toBe(5000000n);
+    expect(decimalToStroops("922337203685.4775807")).toBe(9223372036854775807n);
+    expect(() => decimalToStroops("1e5")).toThrow();
+  });
+  it("rounds a displayed balance down, never up", () => {
+    expect(formatBalance(8421299999n)).toBe("842.12");
+    expect(formatBalance(1205000000n)).toBe("120.5");
+    expect(formatBalance(99999n)).toBe("0");
+    expect(formatBalance(12_345_0000000n)).toBe("12,345");
   });
 });
