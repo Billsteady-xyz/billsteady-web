@@ -12,6 +12,7 @@ import {
   formatAssetAmount,
   verifyBill,
 } from "../lib/api";
+import type { Ask } from "../lib/ask";
 import { fetchBalances, type WalletBalances } from "../lib/balances";
 import { setPaymentInProgress } from "../lib/chunkReload";
 import { confirmPayment } from "../lib/confirm";
@@ -62,6 +63,8 @@ export function PayBillScreen({
   address,
   active,
   sign,
+  ask,
+  onAskDone,
   onOpenWallet,
   onUnresolved,
 }: {
@@ -70,6 +73,9 @@ export function PayBillScreen({
   /** Whether this tab is the one on screen. */
   active: boolean;
   sign: (xdr: string, address?: string) => Promise<string>;
+  /** The request being answered, when opened from a relative's link. */
+  ask: Ask | null;
+  onAskDone: () => void;
   onOpenWallet: () => void;
   /** Called when the user leaves a payment whose outcome is still unknown. */
   onUnresolved: () => void;
@@ -79,12 +85,12 @@ export function PayBillScreen({
   const [billersError, setBillersError] = useState<string | null>(null);
   const [reloadBillers, setReloadBillers] = useState(0);
   const [balances, setBalances] = useState<WalletBalances | null>(null);
-  const [selectedServiceId, setSelectedServiceId] = useState("");
-  const [customerRef, setCustomerRef] = useState("");
-  const [meterType, setMeterType] = useState<MeterType>("prepaid");
-  const [phone, setPhone] = useState("");
+  const [selectedServiceId, setSelectedServiceId] = useState(ask?.billerId ?? "");
+  const [customerRef, setCustomerRef] = useState(ask?.meter ?? "");
+  const [meterType, setMeterType] = useState<MeterType>(ask?.meterType ?? "prepaid");
+  const [phone, setPhone] = useState(ask?.phone ?? "");
   const [chosenAsset, setChosenAsset] = useState<AssetCode | null>(null);
-  const [amountInput, setAmountInput] = useState("");
+  const [amountInput, setAmountInput] = useState(ask ? String(ask.amountKobo / 100) : "");
   const [verification, setVerification] = useState<BillVerification | null>(null);
   const [quote, setQuote] = useState<PaymentOrder | null>(null);
   const [expired, setExpired] = useState(false);
@@ -115,6 +121,11 @@ export function PayBillScreen({
       .then((list) => {
         if (cancelled) return;
         setBillers(list);
+        if (ask && !list.some((b) => b.serviceId === ask.billerId)) {
+          // Never leave their meter number under a different company.
+          setCustomerRef("");
+          setErrorMessage("We can't pay the electricity company in this request right now.");
+        }
         setSelectedServiceId((current) =>
           list.some((b) => b.serviceId === current) ? current : (list[0]?.serviceId ?? "")
         );
@@ -125,7 +136,7 @@ export function PayBillScreen({
     return () => {
       cancelled = true;
     };
-  }, [token, reloadBillers]);
+  }, [token, reloadBillers, ask]);
 
   // Re-read whenever the user comes back to the form, e.g. after getting test
   // XLM. A failure is fine: the balance is a hint here, and preparePayment
@@ -206,6 +217,9 @@ export function PayBillScreen({
 
   const biller = billers?.find((b) => b.serviceId === selectedServiceId) ?? null;
   const isElectricity = biller?.category === "electricity";
+  /** Still their bill: the payer can edit the form into a different one. */
+  const answersAsk = (v: Pick<BillVerification, "billerId" | "customerRef">) =>
+    ask !== null && v.billerId === ask.billerId && v.customerRef === ask.meter;
 
   const createQuoteFor = useCallback(
     async (v: BillVerification, amountKobo: number, assetCode: AssetCode, backTo: Step) => {
@@ -220,6 +234,7 @@ export function PayBillScreen({
           assetCode,
           stellarAddress: address,
           idempotencyKey: idempotencyKey.current,
+          ...(ask && v.billerId === ask.billerId && v.customerRef === ask.meter ? { watchKey: ask.key } : {}),
         });
         setQuote(order);
         setStep("confirm");
@@ -228,7 +243,7 @@ export function PayBillScreen({
         setStep(backTo);
       }
     },
-    [token, address, isElectricity, meterType, phone],
+    [token, address, isElectricity, meterType, phone, ask],
   );
 
   async function handleVerify(e: React.FormEvent) {
@@ -248,9 +263,10 @@ export function PayBillScreen({
       });
       setVerification(v);
 
-      if (v.amountKobo === null) {
+      if (v.amountKobo === null || (answersAsk(v) && meterType === "prepaid")) {
         // The biller doesn't price this at verification time (prepaid
-        // electricity, for example). The payer chooses the amount.
+        // electricity, for example). The payer chooses the amount, starting
+        // from what they were asked for.
         setStep("amount");
         return;
       }
@@ -347,6 +363,7 @@ export function PayBillScreen({
   }
 
   function newAttempt() {
+    onAskDone();
     idempotencyKey.current = crypto.randomUUID();
     payingRef.current = false;
     setStep("pick");
@@ -369,7 +386,7 @@ export function PayBillScreen({
   }
 
   if (step === "settled" && quote) {
-    return <SettledView order={quote} onDone={newAttempt} />;
+    return <SettledView order={quote} askedBy={answersAsk({ billerId: quote.billerServiceId, customerRef: quote.customerRef }) ? ask : null} onDone={newAttempt} />;
   }
 
   if (step === "unconfirmed" && unconfirmed) {
@@ -678,7 +695,7 @@ function TransactionLink({ hash }: { hash: string }) {
  * money arrived but the bill is still being paid: NOT a refund. "failed"
  * means a refund is owed. "refunded" means it was already returned.
  */
-function SettledView({ order, onDone }: { order: PaymentOrder; onDone: () => void }) {
+function SettledView({ order, askedBy, onDone }: { order: PaymentOrder; askedBy: Ask | null; onDone: () => void }) {
   const view = {
     title: "Payment received",
     body: <>We received your payment and we're paying {order.billerName} now. Check History for updates.</>,
@@ -712,6 +729,11 @@ function SettledView({ order, onDone }: { order: PaymentOrder; onDone: () => voi
     <div role="status" className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
       <h2 className="text-xl font-bold text-stone-900">{view.title}</h2>
       <p className="mt-2 max-w-xs text-sm text-stone-600">{view.body}</p>
+      {askedBy && order.status === "paid" && (
+        <p className="mt-2 max-w-xs text-sm font-semibold text-brand-700">
+          {askedBy.name || "The person who asked"} can see this on their phone now.
+        </p>
+      )}
       <TokenCard order={order} />
       {order.onchainTxHash && <TransactionLink hash={order.onchainTxHash} />}
       <button type="button" onClick={onDone} className="btn-primary mt-6 px-6">

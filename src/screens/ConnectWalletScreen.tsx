@@ -7,6 +7,7 @@ export function ConnectWalletScreen({
   onConnect,
   onApprove,
   onCancel,
+  onAsk,
   awaitingApproval,
   connecting,
   notice,
@@ -15,6 +16,8 @@ export function ConnectWalletScreen({
   onConnect: () => void;
   onApprove: () => void;
   onCancel: () => void;
+  /** Absent when they came to answer someone else's request. */
+  onAsk?: () => void;
   awaitingApproval: boolean;
   connecting: boolean;
   notice: string | null;
@@ -41,6 +44,11 @@ export function ConnectWalletScreen({
           <button type="button" onClick={onConnect} disabled={connecting} className="btn-primary mt-6 px-7">
             {connecting ? "Connecting…" : "Connect wallet"}
           </button>
+          {onAsk && (
+            <button type="button" onClick={onAsk} className="btn-link mt-3 min-h-11 text-sm">
+              No wallet? Ask someone to pay for your light
+            </button>
+          )}
         </>
       )}
       {error && (

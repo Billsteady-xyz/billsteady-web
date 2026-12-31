@@ -13,6 +13,10 @@ export function setPaymentInProgress(value: boolean) {
   paymentInProgress = value;
 }
 
+export function isPaymentInProgress(): boolean {
+  return paymentInProgress;
+}
+
 export function installChunkReload() {
   window.addEventListener("vite:preloadError", () => {
     if (paymentInProgress || !navigator.onLine) return;

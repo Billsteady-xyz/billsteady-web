@@ -4,7 +4,7 @@ import { formatToken } from "../lib/format";
 import { IS_TESTNET } from "../lib/network";
 
 /** The electricity token: the thing the customer actually paid for. */
-export function TokenCard({ order }: { order: PaymentOrder }) {
+export function TokenCard({ order }: { order: Pick<PaymentOrder, "status" | "token" | "units" | "customerRef"> }) {
   const [copied, setCopied] = useState<boolean | null>(null);
   if (order.status !== "paid" || !order.token) return null;
   const shown = formatToken(order.token);

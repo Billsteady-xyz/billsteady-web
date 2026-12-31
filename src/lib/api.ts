@@ -17,6 +17,7 @@ import { errorFields, fetchJson } from "./http";
 
 const FUNCTIONS_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 const API_BASE = `${FUNCTIONS_BASE}/api`;
+export const apiUrl = (path: string) => `${API_BASE}${path}`;
 
 export type AssetCode = "XLM" | "USDC";
 export type BillerCategory = "electricity" | "airtime" | "data" | "cable" | "school";
@@ -95,7 +96,7 @@ export function setSessionRejectedHandler(handler: ((token: string) => void) | n
 }
 
 async function request<T>(path: string, init: RequestInit, token: string): Promise<T> {
-  const res = await fetchJson(`${API_BASE}${path}`, {
+  const res = await fetchJson(apiUrl(path), {
     ...init,
     headers: { ...authHeaders(token), ...(init.headers ?? {}) },
   });
@@ -140,6 +141,8 @@ export function createQuote(
     amountKobo: number;
     assetCode: AssetCode;
     stellarAddress: string;
+    /** From a relative's link: lets their phone see the token. */
+    watchKey?: string;
     /** Stable across retries of the same payment attempt, so a lost
      * response cannot create a second order. */
     idempotencyKey: string;
