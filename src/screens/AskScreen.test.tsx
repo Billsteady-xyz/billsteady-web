@@ -5,16 +5,22 @@ import { AskScreen } from "./AskScreen";
 let payments: Record<string, unknown>[] = [];
 let calls: { url: string; body: Record<string, unknown> | null }[] = [];
 let online = true;
+/** When set, only this request has been paid. */
+let paidSecret: string | null = null;
 
 beforeEach(() => {
   payments = [];
   calls = [];
   online = true;
+  paidSecret = null;
   localStorage.clear();
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
     calls.push({ url, body: init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : null });
     if (!online) return Promise.reject(new TypeError("Failed to fetch"));
-    const body = url.endsWith("/billers") ? [{ serviceId: "ikeja-electric", displayName: "Ikeja Electric" }] : { payments };
+    const secret = calls[calls.length - 1].body?.secret;
+    const body = url.endsWith("/billers")
+      ? [{ serviceId: "ikeja-electric", displayName: "Ikeja Electric" }]
+      : { payments: paidSecret === null || paidSecret === secret ? payments : [] };
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
   });
 });
@@ -87,4 +93,31 @@ it("keeps the request when the connection drops, and offers a retry if the list 
   online = true;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByLabelText("Meter number")).toBeInTheDocument();
+});
+
+it("still shows the token when the old link is paid after they changed the request", async () => {
+  await ask();
+  paidSecret = (JSON.parse(localStorage.getItem("billsteady.ask.v1")!) as { secret: string }).secret;
+  fireEvent.click(screen.getByRole("button", { name: /Change something/ }));
+  cleanup(); // the page was closed and opened again
+  await ask();
+  expect(screen.queryByText("Your earlier request was paid")).toBeNull();
+
+  payments = [paid];
+  cleanup();
+  render(<AskScreen onLeave={() => {}} />);
+  expect(await screen.findByText("Your earlier request was paid")).toBeInTheDocument();
+  expect(screen.getByText("1234 5678 9012 3456 7890")).toBeInTheDocument();
+  // The new request is untouched.
+  expect(screen.getByRole("heading", { name: "Send your link" })).toBeInTheDocument();
+});
+
+it("keeps the token on the page after 'Ask again'", async () => {
+  await ask();
+  cleanup();
+  payments = [paid];
+  render(<AskScreen onLeave={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+  expect(await screen.findByLabelText("Meter number")).toBeInTheDocument();
+  expect(await screen.findByText("1234 5678 9012 3456 7890")).toBeInTheDocument();
 });

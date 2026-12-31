@@ -35,6 +35,8 @@ export interface AskPayment {
 }
 
 const STORE_KEY = "billsteady.ask.v1";
+const EARLIER_KEY = "billsteady.ask.earlier.v1";
+const MAX_EARLIER = 5;
 const KEY_RE = /^[0-9a-f]{64}$/;
 export const MAX_NAME = 30;
 
@@ -83,14 +85,42 @@ export function readRoute(hash: string): Route {
   }
 }
 
+function parseMyAsk(value: unknown): MyAsk | null {
+  const v = value as Partial<MyAsk> | null;
+  const ask = parseAsk(v?.ask);
+  return ask && typeof v?.secret === "string" && KEY_RE.test(v.secret) ? { secret: v.secret, ask } : null;
+}
+
 export function loadMyAsk(): MyAsk | null {
   try {
-    const v = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null") as Partial<MyAsk> | null;
-    const ask = parseAsk(v?.ask);
-    return ask && typeof v?.secret === "string" && KEY_RE.test(v.secret) ? { secret: v.secret, ask } : null;
+    return parseMyAsk(JSON.parse(localStorage.getItem(STORE_KEY) ?? "null"));
   } catch {
     return null;
   }
+}
+
+/** Requests replaced by a newer one. Their links are still out there and can
+ * still be paid, so this phone must stay able to read their tokens. */
+export function loadEarlierAsks(): MyAsk[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(EARLIER_KEY) ?? "[]") as unknown;
+    return Array.isArray(list) ? list.map(parseMyAsk).filter((a) => a !== null).slice(0, MAX_EARLIER) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Makes room for a new request. Returns the earlier ones, newest first. */
+export function retireMyAsk(mine: MyAsk, earlier: MyAsk[]): MyAsk[] {
+  const next = [mine, ...earlier].slice(0, MAX_EARLIER);
+  try {
+    localStorage.setItem(EARLIER_KEY, JSON.stringify(next));
+    // Only once the secret is safe in its new place.
+    saveMyAsk(null);
+  } catch {
+    // Nothing was remembered here; the open page still holds them.
+  }
+  return next;
 }
 
 /** false when this phone will not remember it, so the page must stay open. */

@@ -7,30 +7,35 @@ import {
   createAsk,
   fetchAskBillers,
   fetchAskPayments,
+  loadEarlierAsks,
   loadMyAsk,
   mainPayment,
   MAX_NAME,
   type MyAsk,
   parseAsk,
+  retireMyAsk,
   saveMyAsk,
 } from "../lib/ask";
 import { errorText } from "../lib/errorText";
 import { formatKobo, nairaInputToKobo } from "../lib/format";
 
 const POLL_MS = 10_000;
+const EARLIER_POLL_MS = 30_000;
 
 /** For the person at home. Needs no wallet, account or crypto. */
 export function AskScreen({ onLeave }: { onLeave: () => void }) {
   const [mine, setMine] = useState<MyAsk | null>(loadMyAsk);
+  const [earlier, setEarlier] = useState(loadEarlierAsks);
   const [remembered, setRemembered] = useState(true);
   return (
     <div className="flex flex-1 flex-col p-4">
+      {!mine && <Earlier asks={earlier} />}
       {mine ? (
         <Waiting
           mine={mine}
           remembered={remembered}
           onNew={() => {
-            saveMyAsk(null);
+            setEarlier(retireMyAsk(mine, earlier));
             setMine(null);
           }}
         />
@@ -42,6 +47,7 @@ export function AskScreen({ onLeave }: { onLeave: () => void }) {
           }}
         />
       )}
+      {mine && <Earlier asks={earlier} />}
       <button type="button" onClick={onLeave} className="btn-link mt-4 min-h-11 text-sm">
         I have a wallet and want to pay a bill
       </button>
@@ -282,5 +288,50 @@ function Waiting({ mine, remembered, onNew }: { mine: MyAsk; remembered: boolean
         {paid ? "Ask again" : "Change something (makes a new link)"}
       </button>
     </div>
+  );
+}
+
+/** Tokens from links that were sent before the current request. */
+function Earlier({ asks }: { asks: MyAsk[] }) {
+  return asks.map((a) => <EarlierAsk key={a.ask.key} mine={a} />);
+}
+
+function EarlierAsk({ mine }: { mine: MyAsk }) {
+  const [payment, setPayment] = useState<AskPayment | null>(null);
+  const paid = payment?.status === "paid";
+
+  useEffect(() => {
+    if (paid) return;
+    let stopped = false;
+    const check = () => {
+      if (document.visibilityState !== "visible") return;
+      fetchAskPayments(mine).then(
+        (list) => {
+          if (!stopped) setPayment(mainPayment(list));
+        },
+        () => {}, // The next check may work; there is nothing for them to do.
+      );
+    };
+    check();
+    const timer = setInterval(check, EARLIER_POLL_MS);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [mine, paid]);
+
+  if (!payment || payment.status === "failed" || payment.status === "refunded") return null;
+  return (
+    <section role="status" aria-label="Earlier request" className="card my-4">
+      <h3 className="font-bold text-stone-900">Your earlier request was paid</h3>
+      <p className="mt-1 text-sm text-stone-600">
+        {formatKobo(payment.amountKobo)} for meter {mine.ask.meter}.{!paid && " The token will show here."}
+      </p>
+      {paid && (
+        <TokenCard order={{ status: "paid", token: payment.token, units: payment.units, customerRef: mine.ask.meter }} />
+      )}
+    </section>
   );
 }

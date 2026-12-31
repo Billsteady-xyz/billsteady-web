@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askLink, type AskPayment, createAsk, loadMyAsk, mainPayment, parseAsk, readRoute, saveMyAsk } from "./ask";
+import { askLink, type AskPayment, createAsk, loadEarlierAsks, loadMyAsk, mainPayment, parseAsk, readRoute, retireMyAsk, saveMyAsk } from "./ask";
 
 const DETAILS = {
   billerId: "ikeja-electric",
@@ -61,6 +61,27 @@ describe("ask for light links", () => {
       throw new Error("full");
     } });
     expect(saveMyAsk(mine)).toBe(false);
+  });
+
+  it("keeps the last five replaced requests, and never drops one it could not store", async () => {
+    let earlier = loadEarlierAsks();
+    expect(earlier).toEqual([]);
+    const all = await Promise.all(Array.from({ length: 6 }, () => createAsk(DETAILS)));
+    for (const a of all) {
+      saveMyAsk(a);
+      earlier = retireMyAsk(a, earlier);
+    }
+    expect(loadMyAsk()).toBeNull();
+    expect(loadEarlierAsks()).toEqual([...all].reverse().slice(0, 5));
+    localStorage.setItem("billsteady.ask.earlier.v1", '[{"secret":"x"},null,5]');
+    expect(loadEarlierAsks()).toEqual([]);
+
+    const removeItem = vi.fn();
+    vi.stubGlobal("localStorage", { removeItem, setItem: () => {
+      throw new Error("full");
+    } });
+    expect(retireMyAsk(all[0], [])).toEqual([all[0]]);
+    expect(removeItem).not.toHaveBeenCalled();
   });
 
   it("shows the payment that bought light, whatever else happened", () => {
