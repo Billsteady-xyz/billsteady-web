@@ -94,6 +94,7 @@ test("Mum asks, her daughter pays, and the token appears on Mum's phone", async 
   await daughter.getByRole("button", { name: "Get price" }).click();
   await daughter.getByRole("button", { name: "Sign & pay" }).click();
   await expect(daughter.getByText("Mama Bisi can see this on their phone now.")).toBeVisible();
+  await expect(daughter.getByText("asks you to pay")).toHaveCount(0);
 
   // Mum closed the page meanwhile. The same phone still finds it.
   await mum.reload();

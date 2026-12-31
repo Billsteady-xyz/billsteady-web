@@ -64,6 +64,7 @@ export function PayBillScreen({
   active,
   sign,
   ask,
+  onAskPaid,
   onAskDone,
   onOpenWallet,
   onUnresolved,
@@ -75,6 +76,8 @@ export function PayBillScreen({
   sign: (xdr: string, address?: string) => Promise<string>;
   /** The request being answered, when opened from a relative's link. */
   ask: Ask | null;
+  /** Signed and sent, whatever happens next. */
+  onAskPaid: () => void;
   onAskDone: () => void;
   onOpenWallet: () => void;
   /** Called when the user leaves a payment whose outcome is still unknown. */
@@ -305,6 +308,7 @@ export function PayBillScreen({
   async function resolve(payment: PendingPayment) {
     setStep("confirming");
     setErrorMessage(null);
+    if (quote && answersAsk({ billerId: quote.billerServiceId, customerRef: quote.customerRef })) onAskPaid();
     const outcome = await confirmPayment(token, payment);
     if (outcome.kind === "order") {
       setQuote(outcome.order);

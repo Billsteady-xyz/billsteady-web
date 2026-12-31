@@ -55,6 +55,9 @@ export default function App() {
   const [pendingVersion, setPendingVersion] = useState(0);
   const [route, setRoute] = useState<Route>(() => readRoute(window.location.hash));
   const ask = route.page === "pay" ? route.ask : null;
+  // Once they have paid, asking them again invites a second payment.
+  const [answered, setAnswered] = useState<string | null>(null);
+  const markAnswered = useCallback(() => setAnswered(ask?.key ?? null), [ask]);
   const go = useCallback((hash: "" | "#ask") => {
     history.replaceState(null, "", window.location.pathname + hash);
     setRoute(readRoute(hash));
@@ -94,14 +97,16 @@ export default function App() {
             This link is damaged. Ask them to send it again.
           </p>
         )}
-        {ask && <AskCard
+        {ask && ask.key !== answered && (
+          <AskCard
             ask={ask}
             // Dismissing resets the payment screen, which must not happen
             // while the wallet is open.
             onDismiss={() => {
               if (!isPaymentInProgress()) goHome();
             }}
-          />}
+          />
+        )}
         {route.page === "ask" ? (
           <Section>
             <AskScreen onLeave={goHome} />
@@ -135,6 +140,7 @@ export default function App() {
                 <PayBillScreen
                   key={`${auth.address}-${ask?.key ?? ""}`}
                   ask={ask}
+                  onAskPaid={markAnswered}
                   onAskDone={goHome}
                   active={tab === "pay"}
                   token={auth.token}
