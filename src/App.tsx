@@ -1,7 +1,10 @@
-import { lazy, type ReactNode, Suspense, useCallback, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { readRoute, type Route } from "./lib/ask";
+import { isPaymentInProgress } from "./lib/chunkReload";
 import { IS_TESTNET } from "./lib/network";
 import { useAuth } from "./lib/useAuth";
 import { ConnectWalletScreen } from "./screens/ConnectWalletScreen";
+import { AskCard } from "./components/AskCard";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { BrandMark, HistoryIcon, PayIcon, WalletIcon } from "./components/icons";
 
@@ -13,6 +16,7 @@ const WalletScreen = lazy(() => import("./screens/WalletScreen").then((m) => ({ 
 const PayBillScreen = lazy(() => import("./screens/PayBillScreen").then((m) => ({ default: m.PayBillScreen })));
 const HistoryScreen = lazy(() => import("./screens/HistoryScreen").then((m) => ({ default: m.HistoryScreen })));
 
+const AskScreen = lazy(() => import("./screens/AskScreen").then((m) => ({ default: m.AskScreen })));
 const PendingPayments = lazy(() =>
   import("./components/PendingPayments").then((m) => ({ default: m.PendingPayments })),
 );
@@ -49,6 +53,24 @@ export default function App() {
   const [historyVersion, setHistoryVersion] = useState(0);
   // Bumped when a payment is left unresolved, so the banner picks it up.
   const [pendingVersion, setPendingVersion] = useState(0);
+  const [route, setRoute] = useState<Route>(() => readRoute(window.location.hash));
+  const ask = route.page === "pay" ? route.ask : null;
+  // Once they have paid, asking them again invites a second payment.
+  const [answered, setAnswered] = useState<string | null>(null);
+  const markAnswered = useCallback(() => setAnswered(ask?.key ?? null), [ask]);
+  const go = useCallback((hash: "" | "#ask") => {
+    history.replaceState(null, "", window.location.pathname + hash);
+    setRoute(readRoute(hash));
+  }, []);
+  const goHome = useCallback(() => go(""), [go]);
+  useEffect(() => {
+    // A second link pasted into this tab changes only the hash.
+    const onHashChange = () => {
+      if (!isPaymentInProgress()) setRoute(readRoute(window.location.hash));
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const refreshHistory = useCallback(() => setHistoryVersion((n) => n + 1), []);
 
   return (
@@ -70,11 +92,31 @@ export default function App() {
       )}
 
       <main className="flex flex-1 flex-col pb-2">
-        {!auth.isAuthenticated || !auth.address || !auth.token ? (
+        {route.page === "damaged" && (
+          <p role="alert" className="m-4 mb-0 rounded-xl bg-sunrise-100 p-4 text-sm text-stone-800">
+            This link is damaged. Ask them to send it again.
+          </p>
+        )}
+        {ask && ask.key !== answered && (
+          <AskCard
+            ask={ask}
+            // Dismissing resets the payment screen, which must not happen
+            // while the wallet is open.
+            onDismiss={() => {
+              if (!isPaymentInProgress()) goHome();
+            }}
+          />
+        )}
+        {route.page === "ask" ? (
+          <Section>
+            <AskScreen onLeave={goHome} />
+          </Section>
+        ) : !auth.isAuthenticated || !auth.address || !auth.token ? (
           <ConnectWalletScreen
             onConnect={auth.signIn}
             onApprove={auth.approveSignIn}
             onCancel={auth.cancelSignIn}
+            onAsk={ask ? undefined : () => go("#ask")}
             awaitingApproval={auth.awaitingApproval}
             connecting={auth.connecting}
             notice={auth.notice}
@@ -96,7 +138,10 @@ export default function App() {
             <div className={tab === "pay" ? "flex flex-1 flex-col" : "hidden"}>
               <Section>
                 <PayBillScreen
-                  key={auth.address}
+                  key={`${auth.address}-${ask?.key ?? ""}`}
+                  ask={ask}
+                  onAskPaid={markAnswered}
+                  onAskDone={goHome}
                   active={tab === "pay"}
                   token={auth.token}
                   address={auth.address}
@@ -120,7 +165,7 @@ export default function App() {
         )}
       </main>
 
-      {auth.isAuthenticated && (
+      {auth.isAuthenticated && route.page !== "ask" && (
         <nav
           className="sticky bottom-0 flex border-t border-brand-100 bg-white/95 p-1.5 backdrop-blur"
           style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
